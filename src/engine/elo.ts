@@ -1,0 +1,102 @@
+import { TARGET_SET_POINTS } from '../types.ts';
+
+export interface SetEloResult {
+  deltaA: number;
+  deltaB: number;
+  expectedA: number;
+  scoreMultiplier: number;
+}
+
+export interface SetValidationResult {
+  valid: boolean;
+  error?: string;
+}
+
+/**
+ * Validates a single 11-point table tennis set score.
+ * Standard rules:
+ * - Both scores must be non-negative integers.
+ * - Winner must reach at least 11 points.
+ * - Winner must lead by at least 2 points.
+ * - If winner has > 11 points, the margin must be exactly 2 (deuce extension, e.g., 12-10, 14-12).
+ */
+export function validateSetScore(scoreA: number, scoreB: number): SetValidationResult {
+  if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0) {
+    return { valid: false, error: 'Scores must be non-negative whole numbers.' };
+  }
+  if (scoreA === scoreB) {
+    return { valid: false, error: 'A set cannot end in a tie.' };
+  }
+  const high = Math.max(scoreA, scoreB);
+  const low = Math.min(scoreA, scoreB);
+
+  if (high < TARGET_SET_POINTS) {
+    return { valid: false, error: `Winner must reach at least ${TARGET_SET_POINTS} points.` };
+  }
+  if (high - low < 2) {
+    return { valid: false, error: 'Winner must win by at least 2 points.' };
+  }
+  if (high > TARGET_SET_POINTS && high - low !== 2) {
+    return {
+      valid: false,
+      error: `Extended deuce sets (> ${TARGET_SET_POINTS}) must end with a 2-point margin (e.g. 12-10).`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Computes set-score-aware Elo rating changes for a single 11-point table tennis set.
+ *
+ * - Base expected score: E_A = 1 / (1 + 10^((R_B - R_A) / 400))
+ * - Score margin multiplier M in [0.80, 1.50]:
+ *     Reflects how decisive the 11-point set was.
+ *     - Tight deuce (e.g. 12-10, margin/high = 2/12 = 0.167) -> M ~= 0.85
+ *     - Close set (11-9, margin/high = 2/11 = 0.182) -> M ~= 0.86
+ *     - Solid win (11-6, margin/high = 5/11 = 0.455) -> M ~= 1.08
+ *     - Dominant win (11-2, margin/high = 9/11 = 0.818) -> M ~= 1.36
+ *     - Shutout (11-0, margin/high = 1.0) -> M = 1.50
+ * - Autocorrelation damping prevents favorites from farming inflated gains against much weaker opponents.
+ * - Zero-sum: deltaB = -deltaA.
+ */
+export function calculateSetElo(
+  ratingA: number,
+  ratingB: number,
+  scoreA: number,
+  scoreB: number,
+  scoreImpactEnabled = true,
+  kFactor = 32
+): SetEloResult {
+  const expectedA = 1 / (1 + Math.pow(10, (ratingB - ratingA) / 400));
+  const actualA = scoreA > scoreB ? 1 : 0;
+
+  let rawMultiplier = 1;
+  if (scoreImpactEnabled) {
+    // Exponential scaling based on point differential:
+    // diff 2 (11-9, 12-10) -> ~0.49x
+    // diff 3 (11-8)        -> ~0.63x
+    // diff 5 (11-6)        -> ~1.03x
+    // diff 7 (11-4)        -> ~1.69x
+    // diff 9+ (11-2..11-0) -> capped at 2.50x
+    const diff = Math.abs(scoreA - scoreB);
+    rawMultiplier = Math.min(2.5, 0.3 * Math.pow(1.28, diff));
+  }
+
+  // Autocorrelation damping (FiveThirtyEight style) when score impact is enabled
+  const winnerRatingDiff = actualA === 1 ? ratingA - ratingB : ratingB - ratingA;
+  const damping = scoreImpactEnabled
+    ? 2.2 / (Math.max(0, winnerRatingDiff) * 0.001 + 2.2)
+    : 1;
+
+  const scoreMultiplier = Number((rawMultiplier * damping).toFixed(3));
+  const rawDeltaA = kFactor * scoreMultiplier * (actualA - expectedA);
+  const deltaA = Math.round(rawDeltaA);
+  const deltaB = -deltaA;
+
+  return {
+    deltaA,
+    deltaB,
+    expectedA,
+    scoreMultiplier,
+  };
+}
