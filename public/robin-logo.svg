@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Single-color silhouette of a fast, jovial robin bird with speed lines -->
+  <g fill="#4d8fd1">
+    <!-- Speed lines -->
+    <rect x="4" y="21" width="12" height="3" rx="1.5" />
+    <rect x="7" y="28" width="9" height="3" rx="1.5" />
+    <rect x="2" y="35" width="11" height="3" rx="1.5" />
+    <!-- Swept-back tail & sleek body -->
+    <path d="M16 36 C19 26, 27 20, 38 19 C43 18.5, 48 19.5, 51 22 C54 24.5, 55.5 27, 56 29.5 L61 31.5 L55.5 34 C54 41.5, 46.5 47.5, 36.5 48 C28.5 48.4, 21.5 45.5, 16 41 L9 43 L13 37 Z" />
+    <!-- Swept wing silhouette -->
+    <path d="M23 27 C27 14, 37 10, 44 13 C39 17, 36 22, 34 27 Z" />
+    <!-- Little legs -->
+    <path d="M36 47 L33 55 L38 55" stroke="#4d8fd1" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    <path d="M43 46 L41 54 L46 54" stroke="#4d8fd1" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    <!-- Happy smiling eye cutout -->
+    <path d="M45 27 Q47.5 24.5 50 27" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" fill="none" />
+  </g>
+</svg>

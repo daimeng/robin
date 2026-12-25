@@ -595,7 +595,7 @@ export class RobinApp extends LitElement {
       <div class="shell">
         <header class="topbar">
           <div class="brand">
-            <span class="logo">🏓</span>
+            <img class="logo" src="./robin-logo.svg" alt="Speedy Robin logo" />
             <div>
               <h1>Speedy Robin</h1>
               <span class="subtitle">${this.appState.currentEvent.name}</span>
@@ -1132,9 +1132,9 @@ export class RobinApp extends LitElement {
             </span>
           </div>
           <div class="pill-row">
-            <span class="pill">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
-            <span class="pill">Δ Elo ${recommended.eloDiff}</span>
-            <span class="pill">
+            <span class="pill pill-yellow">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
+            <span class="pill pill-peach">Δ Elo ${recommended.eloDiff}</span>
+            <span class="pill ${recommended.priorMeetings === 0 ? 'pill-mint' : 'pill-lavender'}">
               ${recommended.priorMeetings === 0
                 ? 'Fresh matchup'
                 : `${recommended.priorMeetings} prior`}
@@ -1185,10 +1185,10 @@ export class RobinApp extends LitElement {
             ${s.hasOverduePlayer
               ? html`<span class="pill pill-danger">Overdue priority</span>`
               : nothing}
-            <span class="pill">Fit ${Math.round(s.totalScore * 100)}%</span>
-            <span class="pill">Wait ${formatWait(s.avgWaitSeconds)}</span>
-            <span class="pill">Δ Elo ${s.eloDiff}</span>
-            <span class="pill ${s.isImmediateRematch ? 'pill-warn' : ''}">
+            <span class="pill pill-lavender">Fit ${Math.round(s.totalScore * 100)}%</span>
+            <span class="pill pill-yellow">Wait ${formatWait(s.avgWaitSeconds)}</span>
+            <span class="pill pill-peach">Δ Elo ${s.eloDiff}</span>
+            <span class="pill ${s.isImmediateRematch ? 'pill-warn' : s.priorMeetings === 0 ? 'pill-mint' : 'pill-pink'}">
               ${s.isImmediateRematch
                 ? 'Immediate rematch'
                 : s.priorMeetings === 0
@@ -1520,12 +1520,13 @@ export class RobinApp extends LitElement {
       display: block;
       min-height: 100svh;
       color: var(--text);
+      background: var(--bg);
     }
 
     .shell {
-      max-width: 1180px;
+      max-width: 1160px;
       margin: 0 auto;
-      padding: 1rem 1.25rem 3rem;
+      padding: 0.9rem 1rem 3rem;
     }
 
     .topbar {
@@ -1533,39 +1534,51 @@ export class RobinApp extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 1rem;
-      padding-bottom: 1rem;
+      gap: 0.75rem;
+      margin: -0.9rem -1rem 1rem;
+      padding: 0.8rem 1.15rem;
+      background: var(--header-bg);
+      color: var(--header-text);
       border-bottom: 1px solid var(--border);
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.75rem;
+      gap: 0.65rem;
     }
 
     .logo {
-      font-size: 1.75rem;
+      width: 38px;
+      height: 38px;
+      object-fit: contain;
     }
 
     h1 {
       margin: 0;
-      font-size: 1.35rem;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
       line-height: 1.2;
+      color: var(--header-text);
     }
 
     h2 {
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--navy);
     }
 
     h3 {
-      margin: 0 0 0.75rem;
-      font-size: 1rem;
+      margin: 0 0 0.7rem;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--navy);
     }
 
     .subtitle {
-      font-size: 0.85rem;
+      font-size: 0.8rem;
       color: var(--text-muted);
     }
 
@@ -1574,101 +1587,79 @@ export class RobinApp extends LitElement {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.45rem;
     }
 
-    .table-picker {
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      font-size: 0.85rem;
+    .topbar .btn-secondary {
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--header-text);
+      border-color: rgba(255, 255, 255, 0.9);
+    }
+
+    .topbar .btn-secondary:hover:not(:disabled) {
+      background: #ffffff;
+    }
+
+    .topbar .btn-ghost {
       color: var(--text-muted);
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.25rem 0.45rem 0.25rem 0.65rem;
     }
 
-    .stepper-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-card);
-      color: var(--text);
-      font-size: 0.95rem;
-      font-weight: 600;
-      line-height: 1;
-      cursor: pointer;
+    .topbar .btn-ghost:hover:not(:disabled) {
+      color: var(--header-text);
+      background: rgba(255, 255, 255, 0.55);
     }
 
-    .stepper-btn:hover:not(:disabled) {
-      background: var(--bg-hover);
-      border-color: var(--accent);
-    }
-
-    .stepper-btn:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-
-    .stepper-value {
-      min-width: 1.5rem;
-      text-align: center;
-      color: var(--text);
-      font-weight: 700;
-      font-size: 0.92rem;
+    .topbar .btn-success {
+      background: #d8f5ea;
+      color: #2b7a60;
+      border-color: #a9e5cf;
     }
 
     .banner-form {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.6rem;
-      margin-top: 1rem;
-      padding: 0.85rem 1rem;
-      background: var(--bg-elevated);
-      border: 1px solid var(--accent);
-      border-radius: 10px;
-      font-size: 0.9rem;
+      gap: 0.55rem;
+      margin: 0.5rem 0 0.9rem;
+      padding: 0.75rem 1rem;
+      background: #fff9e6;
+      border: 1px solid #f7d996;
+      border-radius: 6px;
+      font-size: 0.86rem;
     }
 
     .tabs {
       display: flex;
       flex-wrap: wrap;
       gap: 0.4rem;
-      margin: 1rem 0 1.25rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 0.6rem;
+      margin: 0.4rem 0 1.1rem;
     }
 
     .tab {
-      background: transparent;
+      background: #ffffff;
       color: var(--text-muted);
-      border: 1px solid transparent;
-      border-radius: 8px;
-      padding: 0.5rem 0.9rem;
-      font-size: 0.9rem;
-      font-weight: 500;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0.45rem 0.95rem;
+      font-size: 0.85rem;
+      font-weight: 600;
       cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
 
     .tab:hover {
-      color: var(--text);
       background: var(--bg-elevated);
+      color: var(--navy);
     }
 
     .tab.active {
-      color: var(--text);
-      background: var(--bg-card);
-      border-color: var(--border);
+      color: #ffffff;
+      background: var(--navy);
+      border-color: var(--navy);
     }
 
     .section {
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
 
     .section-header {
@@ -1676,44 +1667,52 @@ export class RobinApp extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      margin-bottom: 0.9rem;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
     }
 
     .tables-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-      gap: 1rem;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 0.85rem;
     }
 
     .two-col {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      gap: 1rem;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 0.85rem;
     }
 
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1rem 1.1rem;
+      border-radius: 6px;
+      padding: 0.9rem 1rem;
     }
 
     .table-card.live {
-      border-color: var(--accent);
+      border-color: var(--live);
+      background: #ffffff;
+    }
+
+    .table-card.open {
+      border-color: var(--border-strong);
+      background: #ffffff;
     }
 
     .table-card-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 0.85rem;
+      margin-bottom: 0.7rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px dashed var(--border);
     }
 
     .table-card-head-right {
       display: inline-flex;
       align-items: center;
-      gap: 0.4rem;
+      gap: 0.35rem;
     }
 
     .add-table-card {
@@ -1721,75 +1720,79 @@ export class RobinApp extends LitElement {
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 0.35rem;
-      min-height: 150px;
-      border: 1px dashed var(--border);
-      background: transparent;
+      gap: 0.25rem;
+      min-height: 148px;
+      border: 2px dashed var(--border-strong);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.65);
       color: var(--text-muted);
       cursor: pointer;
+      box-shadow: none;
       transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
     }
 
     .add-table-card:hover {
-      border-color: var(--accent);
-      background: var(--bg-elevated);
-      color: var(--text);
+      border-color: var(--mint);
+      background: var(--mint-bg);
+      color: var(--mint);
     }
 
     .add-table-plus {
-      font-size: 2rem;
+      font-size: 1.85rem;
       line-height: 1;
-      font-weight: 300;
+      font-weight: 400;
     }
 
     .table-card-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.5rem;
-      margin-top: 0.9rem;
+      gap: 0.4rem;
+      margin-top: 0.8rem;
+      padding-top: 0.6rem;
+      border-top: 1px dashed var(--border);
     }
 
     .player-name-row,
     .player-chip {
       display: inline-flex;
       align-items: center;
-      gap: 0.25rem;
+      gap: 0.22rem;
     }
 
     .btn-x {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
       padding: 0;
-      border: 1px solid transparent;
+      border: 1px solid var(--border);
       border-radius: 4px;
-      background: transparent;
+      background: var(--bg-elevated);
       color: var(--text-muted);
-      font-size: 0.9rem;
+      font-size: 0.85rem;
       line-height: 1;
       cursor: pointer;
     }
 
     .btn-x:hover {
-      color: var(--danger);
-      background: rgba(239, 68, 68, 0.14);
-      border-color: rgba(239, 68, 68, 0.35);
+      color: #ffffff;
+      background: var(--danger);
+      border-color: var(--danger);
     }
 
     .score-entry {
       display: flex;
       flex-direction: column;
-      gap: 0.6rem;
+      gap: 0.5rem;
     }
 
     .player-score-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
+      gap: 0.6rem;
     }
 
     .player-info {
@@ -1798,9 +1801,9 @@ export class RobinApp extends LitElement {
     }
 
     .score-input {
-      width: 72px;
+      width: 68px;
       text-align: center;
-      font-size: 1.1rem;
+      font-size: 1.05rem;
       font-weight: 700;
       font-family: var(--font-mono);
     }
@@ -1808,55 +1811,88 @@ export class RobinApp extends LitElement {
     .recommended-match {
       display: flex;
       flex-direction: column;
-      gap: 0.55rem;
+      gap: 0.45rem;
     }
 
     .matchup-names {
-      font-size: 0.95rem;
+      font-size: 0.92rem;
     }
 
     .vs {
-      color: var(--text-muted);
-      margin: 0 0.35rem;
-      font-size: 0.85rem;
+      color: var(--pink);
+      font-weight: 700;
+      margin: 0 0.3rem;
+      font-size: 0.82rem;
     }
 
     .pill-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.35rem;
-      margin-top: 0.25rem;
+      gap: 0.32rem;
+      margin-top: 0.2rem;
     }
 
     .pill {
-      font-size: 0.75rem;
-      padding: 0.15rem 0.5rem;
-      border-radius: 999px;
+      font-size: 0.73rem;
+      padding: 0.14rem 0.55rem;
+      border-radius: 4px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
       color: var(--text-muted);
     }
 
     .pill-warn {
-      border-color: var(--warning);
-      color: var(--warning);
+      background: var(--yellow-bg);
+      border-color: var(--yellow-border);
+      color: var(--yellow);
     }
 
     .pill-danger {
-      border-color: var(--danger);
+      background: var(--pink-bg);
+      border-color: var(--pink-border);
       color: var(--danger);
+    }
+
+    .pill-yellow {
+      background: var(--yellow-bg);
+      border-color: var(--yellow-border);
+      color: var(--yellow);
+    }
+
+    .pill-peach {
+      background: var(--peach-bg);
+      border-color: var(--peach-border);
+      color: var(--peach);
+    }
+
+    .pill-mint {
+      background: var(--mint-bg);
+      border-color: var(--mint-border);
+      color: var(--mint);
+    }
+
+    .pill-lavender {
+      background: var(--lavender-bg);
+      border-color: var(--lavender-border);
+      color: var(--lavender);
+    }
+
+    .pill-pink {
+      background: var(--pink-bg);
+      border-color: var(--pink-border);
+      color: var(--pink);
     }
 
     .constraints-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 0.75rem;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.65rem;
     }
 
     .inline-control {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.4rem;
     }
 
     .inline-control input[type='number'] {
@@ -1864,56 +1900,57 @@ export class RobinApp extends LitElement {
     }
 
     .select-input {
-      background: var(--bg-elevated);
+      background: #ffffff;
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.5rem 0.7rem;
-      font-size: 0.9rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.42rem 0.6rem;
+      font-size: 0.85rem;
     }
 
     .divider {
       border: none;
-      border-top: 1px solid var(--border);
-      margin: 0.9rem 0;
+      border-top: 1px dashed var(--border);
+      margin: 0.8rem 0;
     }
 
     .queue-list {
       display: flex;
       flex-direction: column;
-      gap: 0.6rem;
+      gap: 0.5rem;
     }
 
     .queue-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      padding: 0.65rem 0.75rem;
-      border-radius: 8px;
+      gap: 0.6rem;
+      padding: 0.55rem 0.75rem;
+      border-radius: 5px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
 
     .slider-group {
-      margin-top: 0.85rem;
+      margin-top: 0.65rem;
     }
 
     .slider-group label {
       display: flex;
       justify-content: space-between;
-      font-size: 0.85rem;
-      margin-bottom: 0.25rem;
+      font-size: 0.82rem;
+      margin-bottom: 0.2rem;
     }
 
     .slider-group input[type='range'] {
       width: 100%;
+      accent-color: var(--accent);
     }
 
     .add-player-form {
       display: grid;
       grid-template-columns: 2fr 1fr 1.5fr auto;
-      gap: 0.6rem;
+      gap: 0.5rem;
     }
 
     @media (max-width: 720px) {
@@ -1924,47 +1961,49 @@ export class RobinApp extends LitElement {
 
     input[type='text'],
     input[type='number'] {
-      background: var(--bg-elevated);
+      background: #ffffff;
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.5rem 0.7rem;
-      font-size: 0.9rem;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.45rem 0.65rem;
+      font-size: 0.86rem;
     }
 
     input:focus {
       outline: none;
       border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(85, 146, 207, 0.18);
     }
 
     .form-field {
       display: flex;
       flex-direction: column;
-      gap: 0.35rem;
-      margin-bottom: 0.9rem;
+      gap: 0.28rem;
+      margin-bottom: 0.7rem;
     }
 
     .form-field label {
-      font-size: 0.85rem;
+      font-size: 0.8rem;
+      font-weight: 600;
       color: var(--text-muted);
     }
 
     .checkbox-row {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      font-size: 0.9rem;
+      gap: 0.45rem;
+      font-size: 0.85rem;
       cursor: pointer;
     }
 
     .btn {
       border: 1px solid transparent;
-      border-radius: 8px;
-      padding: 0.5rem 0.9rem;
-      font-size: 0.88rem;
+      border-radius: 5px;
+      padding: 0.44rem 0.95rem;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.15s ease;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
     }
 
     .btn:disabled {
@@ -1973,13 +2012,14 @@ export class RobinApp extends LitElement {
     }
 
     .btn-sm {
-      padding: 0.32rem 0.65rem;
-      font-size: 0.8rem;
+      padding: 0.3rem 0.7rem;
+      font-size: 0.78rem;
     }
 
     .btn-primary {
       background: var(--accent);
-      color: #fff;
+      color: #ffffff;
+      border-color: var(--accent);
     }
 
     .btn-primary:hover:not(:disabled) {
@@ -1988,8 +2028,8 @@ export class RobinApp extends LitElement {
 
     .btn-secondary {
       background: var(--bg-elevated);
-      color: var(--text);
-      border-color: var(--border);
+      color: var(--navy);
+      border-color: var(--border-strong);
     }
 
     .btn-secondary:hover:not(:disabled) {
@@ -1997,9 +2037,9 @@ export class RobinApp extends LitElement {
     }
 
     .btn-success {
-      background: rgba(34, 197, 94, 0.15);
-      color: var(--success);
-      border-color: rgba(34, 197, 94, 0.4);
+      background: #dff7ee;
+      color: #2b7a60;
+      border-color: #a9e5cf;
     }
 
     .btn-ghost {
@@ -2008,28 +2048,30 @@ export class RobinApp extends LitElement {
     }
 
     .btn-ghost:hover:not(:disabled) {
-      color: var(--text);
-      background: var(--bg-elevated);
+      color: var(--navy);
+      background: var(--bg-hover);
     }
 
     .badge {
       display: inline-block;
-      font-size: 0.76rem;
-      font-weight: 600;
-      padding: 0.2rem 0.55rem;
-      border-radius: 999px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      color: var(--text);
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.18rem 0.6rem;
+      border-radius: 4px;
+      background: var(--lavender-bg);
+      border: 1px solid var(--lavender-border);
+      color: var(--lavender);
     }
 
     .badge-live {
-      background: rgba(59, 130, 246, 0.18);
-      border-color: rgba(59, 130, 246, 0.5);
-      color: #93c5fd;
+      background: var(--pink);
+      border-color: var(--pink);
+      color: #ffffff;
     }
 
     .badge-muted {
+      background: #f1f4f7;
+      border-color: var(--border);
       color: var(--text-muted);
     }
 
@@ -2039,40 +2081,54 @@ export class RobinApp extends LitElement {
 
     table {
       width: 100%;
-      border-collapse: collapse;
-      font-size: 0.9rem;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.86rem;
     }
 
     th,
     td {
       text-align: left;
-      padding: 0.65rem 0.6rem;
+      padding: 0.55rem 0.6rem;
       border-bottom: 1px solid var(--border);
     }
 
     th {
-      color: var(--text-muted);
-      font-weight: 600;
-      font-size: 0.8rem;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
+      background: var(--bg-elevated);
+      color: var(--navy);
+      font-weight: 700;
+      font-size: 0.78rem;
+    }
+
+    th:first-child {
+      border-top-left-radius: 5px;
+    }
+
+    th:last-child {
+      border-top-right-radius: 5px;
+    }
+
+    tbody tr:nth-child(even) {
+      background: #fafcfd;
     }
 
     .row-muted {
-      opacity: 0.6;
+      opacity: 0.58;
     }
 
     .winner {
-      color: var(--success);
+      color: var(--accent);
       font-weight: 700;
     }
 
     .delta-pos {
       color: var(--success);
+      font-weight: 600;
     }
 
     .delta-neg {
       color: var(--danger);
+      font-weight: 600;
     }
 
     .muted {
@@ -2080,7 +2136,7 @@ export class RobinApp extends LitElement {
     }
 
     .small {
-      font-size: 0.82rem;
+      font-size: 0.78rem;
     }
 
     .mono {
@@ -2089,20 +2145,20 @@ export class RobinApp extends LitElement {
 
     .empty {
       color: var(--text-muted);
-      font-size: 0.9rem;
-      margin: 0.5rem 0;
+      font-size: 0.86rem;
+      margin: 0.4rem 0;
     }
 
     .error-text {
       color: var(--danger);
-      font-size: 0.85rem;
-      margin: 0.6rem 0 0;
+      font-size: 0.82rem;
+      margin: 0.5rem 0 0;
     }
 
     .status-ok {
       color: var(--success);
-      font-size: 0.85rem;
-      margin: 0.6rem 0 0;
+      font-size: 0.82rem;
+      margin: 0.5rem 0 0;
     }
 
     .guide-list {
@@ -2110,8 +2166,8 @@ export class RobinApp extends LitElement {
       padding-left: 1.2rem;
       display: flex;
       flex-direction: column;
-      gap: 0.65rem;
-      font-size: 0.9rem;
+      gap: 0.5rem;
+      font-size: 0.85rem;
       line-height: 1.45;
       color: var(--text-muted);
     }
@@ -2122,11 +2178,12 @@ export class RobinApp extends LitElement {
 
     code {
       font-family: var(--font-mono);
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       background: var(--bg-elevated);
-      padding: 0.1rem 0.35rem;
-      border-radius: 4px;
-      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.08rem 0.3rem;
+      border-radius: 2px;
+      color: var(--navy);
     }
   `;
 }
