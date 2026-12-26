@@ -100,3 +100,44 @@ export function calculateSetElo(
     scoreMultiplier,
   };
 }
+
+const ELO_COLOR_STOPS: Array<{ elo: number; hsl: [number, number, number] }> = [
+  { elo: 900, hsl: [210, 12, 52] },  // Cool Gray
+  { elo: 1200, hsl: [202, 74, 52] }, // Sky Blue
+  { elo: 1500, hsl: [214, 42, 56] }, // Light Steel Blue
+  { elo: 1900, hsl: [272, 65, 50] }, // Royal Purple
+  { elo: 2300, hsl: [350, 76, 46] }, // Crimson
+];
+
+/**
+ * Returns a single contiguous HSL gradient for an Elo rating:
+ * <=900 gray -> 1200 sky blue -> 1500 light steel blue -> 1900 purple -> 2300+ crimson.
+ */
+export function getEloColor(rating: number): string {
+  const fmt = ([h, s, l]: [number, number, number]) =>
+    `hsl(${Math.round(h)}, ${Math.round(s)}%, ${Math.round(l)}%)`;
+
+  if (rating <= ELO_COLOR_STOPS[0].elo) {
+    return fmt(ELO_COLOR_STOPS[0].hsl);
+  }
+  const last = ELO_COLOR_STOPS[ELO_COLOR_STOPS.length - 1];
+  if (rating >= last.elo) {
+    return fmt(last.hsl);
+  }
+  for (let i = 0; i < ELO_COLOR_STOPS.length - 1; i++) {
+    const a = ELO_COLOR_STOPS[i];
+    const b = ELO_COLOR_STOPS[i + 1];
+    if (rating >= a.elo && rating <= b.elo) {
+      const t = (rating - a.elo) / (b.elo - a.elo);
+      // Shortest hue path around the color wheel
+      let dh = b.hsl[0] - a.hsl[0];
+      if (dh > 180) dh -= 360;
+      if (dh < -180) dh += 360;
+      const h = (a.hsl[0] + dh * t + 360) % 360;
+      const s = a.hsl[1] + (b.hsl[1] - a.hsl[1]) * t;
+      const l = a.hsl[2] + (b.hsl[2] - a.hsl[2]) * t;
+      return fmt([h, s, l]);
+    }
+  }
+  return fmt([145, 64, 37]);
+}

@@ -105,12 +105,16 @@ export interface MatchSuggestion {
   avgWaitSeconds: number;
   isImmediateRematch: boolean;
   hasOverduePlayer: boolean;
+  lastScoreA?: string;
+  lastScoreB?: string;
 }
 
 export interface AppState {
   currentEvent: RobinEvent;
   pastEvents: RobinEvent[];
   players: Player[];
+  /** Historical directory of players from localStorage so they can be picked in future events */
+  knownPlayers?: Player[];
   matches: Match[];
   weights: MatchmakingWeights;
   constraints: MatchmakingConstraints;

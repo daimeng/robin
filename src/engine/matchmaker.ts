@@ -141,9 +141,10 @@ export function evaluateMatchups(
     };
   }
 
-  // Count prior meetings in this event & track each player's most recent opponent
+  // Count prior meetings in this event & track each player's most recent opponent and score
   const pairCounts = new Map<string, number>();
   const lastOpponent = new Map<string, string>();
+  const lastScoreByPlayer = new Map<string, string>();
 
   const completedSorted = eventMatches
     .filter((m) => m.status === 'completed')
@@ -154,6 +155,10 @@ export function evaluateMatchups(
     pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
     lastOpponent.set(m.playerAId, m.playerBId);
     lastOpponent.set(m.playerBId, m.playerAId);
+    if (m.scoreA !== null && m.scoreB !== null) {
+      lastScoreByPlayer.set(m.playerAId, `${m.scoreA}-${m.scoreB}`);
+      lastScoreByPlayer.set(m.playerBId, `${m.scoreB}-${m.scoreA}`);
+    }
   }
 
   // Compute virtual wait (with +90s newcomer boost) for heuristic scoring
@@ -237,6 +242,8 @@ export function evaluateMatchups(
           avgWaitSeconds: Math.round(((actualWaitById.get(a.id) ?? 0) + (actualWaitById.get(b.id) ?? 0)) / 2),
           isImmediateRematch,
           hasOverduePlayer: overdueCount > 0,
+          lastScoreA: lastScoreByPlayer.get(a.id),
+          lastScoreB: lastScoreByPlayer.get(b.id),
         },
       });
     }

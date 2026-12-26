@@ -1,16 +1,21 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { calculateSetElo, validateSetScore } from './engine/elo.ts';
+import { calculateSetElo, getEloColor, validateSetScore } from './engine/elo.ts';
 import { evaluateMatchups } from './engine/matchmaker.ts';
 import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts';
 import {
   createInitialState,
+  exportStateToJson,
+  generatePlayerSlugId,
   loadLocalState,
   loadSheetsConfig,
+  mergeKnownPlayers,
+  parseImportedState,
+  parsePlayersCsv,
   saveLocalState,
   saveSheetsConfig,
 } from './services/storage.ts';
-import type { SheetsConfig } from './services/storage.ts';
+import type { CsvPlayerEntry, SheetsConfig } from './services/storage.ts';
 import { DEFAULT_CONSTRAINTS, DEFAULT_RATING, DEFAULT_WEIGHTS } from './types.ts';
 import type {
   AppState,
@@ -48,11 +53,16 @@ export class RobinApp extends LitElement {
   // Add player form
   @state() private newPlayerName = '';
   @state() private newPlayerRating = String(DEFAULT_RATING);
-  @state() private newPlayerCarryOver = '';
 
   // New event modal/inline form
   @state() private showNewEventForm = false;
   @state() private newEventName = '';
+
+  // Players tab carry-over collapse & CSV import (works anytime, including mid-event)
+  @state() private eloCollapsePct = 50;
+  @state() private previewingCollapse = false;
+  @state() private csvImportText = '';
+  @state() private csvImportEntries: CsvPlayerEntry[] = [];
 
   // Google Sheets sync status
   @state() private googleSignedIn = false;
@@ -72,12 +82,9 @@ export class RobinApp extends LitElement {
       const dt = Math.max(0, realNow - this.lastTickRealMs);
       this.lastTickRealMs = realNow;
 
-      const activeCount = this.activeMatches.length;
-      const tableCount = Math.max(1, this.appState.currentEvent.tableCount);
-      const rate = Math.min(1, activeCount / tableCount);
-
-      if (rate > 0 && dt > 0) {
-        const nextClock = this.appState.scaledClockMs + dt * rate;
+      const eventStarted = this.currentEventMatches.length > 0;
+      if (eventStarted && dt > 0) {
+        const nextClock = this.appState.scaledClockMs + dt;
         this.appState = { ...this.appState, scaledClockMs: nextClock };
         saveLocalState(this.appState);
       }
@@ -128,6 +135,14 @@ export class RobinApp extends LitElement {
 
   // --- Player Management ---
 
+  private get allKnownPlayers(): Player[] {
+    return mergeKnownPlayers(this.appState.knownPlayers, this.appState.players);
+  }
+
+  private get allExistingPlayerIds(): string[] {
+    return this.allKnownPlayers.map((p) => p.id);
+  }
+
   private handleAddPlayer(e: Event): void {
     e.preventDefault();
     const name = this.newPlayerName.trim();
@@ -136,11 +151,10 @@ export class RobinApp extends LitElement {
     const startingRating = Number.isFinite(parsedRating) && parsedRating > 0 ? parsedRating : DEFAULT_RATING;
 
     const player: Player = {
-      id: uid('plr'),
+      id: generatePlayerSlugId(name, this.allExistingPlayerIds),
       name,
       rating: startingRating,
       startingRating,
-      carryOverFrom: this.newPlayerCarryOver.trim() || undefined,
       active: true,
       gamesPlayed: 0,
       wins: 0,
@@ -153,34 +167,39 @@ export class RobinApp extends LitElement {
       joinedClockMs: this.appState.scaledClockMs,
     };
 
+    const nextPlayers = [...this.appState.players, player];
     this.commitState({
       ...this.appState,
-      players: [...this.appState.players, player],
+      players: nextPlayers,
+      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
     });
     this.newPlayerName = '';
     this.newPlayerRating = String(DEFAULT_RATING);
-    this.newPlayerCarryOver = '';
   }
 
   private loadSamplePlayers(): void {
     const now = Date.now();
-    const samples: Array<{ name: string; rating: number; carryOverFrom?: string }> = [
-      { name: 'Alex Chen', rating: 1580, carryOverFrom: 'Last Week' },
-      { name: 'Maya Patel', rating: 1565, carryOverFrom: 'Last Week' },
-      { name: 'Jordan Lee', rating: 1500 },
-      { name: 'Sam Rivera', rating: 1500 },
-      { name: 'Priya Nair', rating: 1450, carryOverFrom: 'Last Week' },
-      { name: 'Chris Kim', rating: 1420, carryOverFrom: 'Last Week' },
+    const samples: Array<{ name: string; rating: number }> = [
+      { name: 'Alex Chen', rating: 2380 },
+      { name: 'Maya Patel', rating: 2120 },
+      { name: 'Jordan Lee', rating: 1860 },
+      { name: 'Sam Rivera', rating: 1580 },
+      { name: 'Priya Nair', rating: 1320 },
+      { name: 'Chris Kim', rating: 1040 },
     ];
     const existingNames = new Set(this.appState.players.map((p) => p.name.toLowerCase()));
-    const toAdd: Player[] = samples
-      .filter((s) => !existingNames.has(s.name.toLowerCase()))
-      .map((s, idx) => ({
-        id: uid(`plr${idx}`),
+    const usedIds = new Set(this.allExistingPlayerIds);
+    const toAdd: Player[] = [];
+    for (let idx = 0; idx < samples.length; idx++) {
+      const s = samples[idx];
+      if (existingNames.has(s.name.toLowerCase())) continue;
+      const id = generatePlayerSlugId(s.name, usedIds);
+      usedIds.add(id);
+      toAdd.push({
+        id,
         name: s.name,
         rating: s.rating,
         startingRating: s.rating,
-        carryOverFrom: s.carryOverFrom,
         active: true,
         gamesPlayed: 0,
         wins: 0,
@@ -191,12 +210,15 @@ export class RobinApp extends LitElement {
         joinedAt: now - (samples.length - idx) * 10_000,
         lastPlayedClockMs: null,
         joinedClockMs: this.appState.scaledClockMs,
-      }));
+      });
+    }
 
     if (toAdd.length > 0) {
+      const nextPlayers = [...this.appState.players, ...toAdd];
       this.commitState({
         ...this.appState,
-        players: [...this.appState.players, ...toAdd],
+        players: nextPlayers,
+        knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
       });
     }
   }
@@ -243,26 +265,75 @@ export class RobinApp extends LitElement {
     });
   }
 
-  // --- Event Management (Carry Over Rankings) ---
+  // --- Event Management (Carry Over Rankings & CSV Import) ---
 
-  private handleStartNewEvent(e: Event): void {
-    e.preventDefault();
-    const name = this.newEventName.trim() || `Club Night ${new Date().toLocaleDateString()}`;
+  private applyEloCollapse(rating: number, collapsePct: number): number {
+    const pct = Math.max(0, Math.min(100, collapsePct));
+    return DEFAULT_RATING + Math.trunc((rating - DEFAULT_RATING) * (1 - pct / 100));
+  }
+
+  private handleCsvImportInput(raw: string): void {
+    this.csvImportText = raw;
+    this.csvImportEntries = parsePlayersCsv(raw);
+  }
+
+  private async handleCsvImportFile(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const text = await file.text();
+    this.handleCsvImportInput(text);
+  }
+
+  private addCsvPlayersToCurrentEvent(): void {
+    const entries = parsePlayersCsv(this.csvImportText);
+    if (entries.length === 0) return;
+
     const now = Date.now();
-    const prevEvent = this.appState.currentEvent;
+    const usedIds = new Set(this.allExistingPlayerIds);
+    const toAdd: Player[] = entries.map((entry) => {
+      const id = generatePlayerSlugId(entry.name, usedIds);
+      usedIds.add(id);
+      return {
+        id,
+        name: entry.name,
+        rating: entry.rating,
+        startingRating: entry.rating,
+        carryOverFrom: entry.rating !== DEFAULT_RATING ? 'CSV Import' : undefined,
+        active: true,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        pointsFor: 0,
+        pointsAgainst: 0,
+        lastPlayedAt: null,
+        joinedAt: now,
+        lastPlayedClockMs: null,
+        joinedClockMs: this.appState.scaledClockMs,
+      };
+    });
 
-    const newEvent: RobinEvent = {
-      id: uid('evt'),
-      name,
-      createdAt: now,
-      tableCount: prevEvent.tableCount,
-    };
+    const nextPlayers = [...this.appState.players, ...toAdd];
+    this.commitState({
+      ...this.appState,
+      players: nextPlayers,
+      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
+    });
+    this.csvImportText = '';
+    this.csvImportEntries = [];
+  }
 
-    // Carry over current ratings from the previous event, reset session counters
-    const carriedPlayers: Player[] = this.appState.players.map((p) => ({
-      ...p,
-      startingRating: p.rating,
-      carryOverFrom: prevEvent.name,
+  private addKnownPlayerToCurrentEvent(knownPlayer: Player): void {
+    if (this.appState.players.some((p) => p.id === knownPlayer.id)) return;
+    const now = Date.now();
+    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
+    const nextRating = this.applyEloCollapse(knownPlayer.rating, collapsePct);
+    const joined: Player = {
+      ...knownPlayer,
+      rating: nextRating,
+      startingRating: nextRating,
+      active: true,
       gamesPlayed: 0,
       wins: 0,
       losses: 0,
@@ -271,14 +342,97 @@ export class RobinApp extends LitElement {
       lastPlayedAt: null,
       joinedAt: now,
       lastPlayedClockMs: null,
-      joinedClockMs: 0,
-    }));
+      joinedClockMs: this.appState.scaledClockMs,
+    };
+    const nextPlayers = [...this.appState.players, joined];
+    this.commitState({
+      ...this.appState,
+      players: nextPlayers,
+      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
+    });
+  }
 
+  private collapseCurrentPoolElo(): void {
+    if (this.appState.players.length === 0) return;
+    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
+    if (collapsePct === 0) return;
+    const nextPlayers = this.appState.players.map((p) => {
+      const nextRating = this.applyEloCollapse(p.rating, collapsePct);
+      return {
+        ...p,
+        rating: nextRating,
+        startingRating: nextRating,
+      };
+    });
+    this.commitState({
+      ...this.appState,
+      players: nextPlayers,
+      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
+    });
+  }
+
+  private addAllSavedPlayersToCurrentEvent(): void {
+    const currentIds = new Set(this.appState.players.map((p) => p.id));
+    const available = this.allKnownPlayers.filter((p) => !currentIds.has(p.id));
+    if (available.length === 0) return;
+
+    const now = Date.now();
+    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
+    const toAdd: Player[] = available.map((knownPlayer) => {
+      const nextRating = this.applyEloCollapse(knownPlayer.rating, collapsePct);
+      return {
+        ...knownPlayer,
+        rating: nextRating,
+        startingRating: nextRating,
+        active: true,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        pointsFor: 0,
+        pointsAgainst: 0,
+        lastPlayedAt: null,
+        joinedAt: now,
+        lastPlayedClockMs: null,
+        joinedClockMs: this.appState.scaledClockMs,
+      };
+    });
+
+    const nextPlayers = [...this.appState.players, ...toAdd];
+    this.commitState({
+      ...this.appState,
+      players: nextPlayers,
+      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
+    });
+  }
+
+  private openNewEventForm(): void {
+    this.showNewEventForm = !this.showNewEventForm;
+  }
+
+  private handleStartNewEvent(e: Event): void {
+    e.preventDefault();
+    const name = this.newEventName.trim() || `Club Night ${new Date().toLocaleDateString()}`;
+    const now = Date.now();
+    const prevEvent = this.appState.currentEvent;
+    const allKnown = this.allKnownPlayers;
+
+    const newEvent: RobinEvent = {
+      id: uid('evt'),
+      name,
+      createdAt: now,
+      tableCount: this.eventTables.length,
+      tables: [...this.eventTables],
+    };
+
+    this.scoreDrafts = {};
+    this.scoreErrors = {};
+    this.lastSkippedPair = null;
     this.commitState({
       ...this.appState,
       pastEvents: [...this.appState.pastEvents, prevEvent],
       currentEvent: newEvent,
-      players: carriedPlayers,
+      players: [],
+      knownPlayers: allKnown,
       scaledClockMs: 0,
     });
     this.showNewEventForm = false;
@@ -334,6 +488,41 @@ export class RobinApp extends LitElement {
     this.lastSkippedPair = null;
     this.showNewEventForm = false;
     this.commitState(createInitialState());
+  }
+
+  private handleSaveBackupFile(): void {
+    const json = exportStateToJson(this.appState);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `speedy-robin-${dateTag}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    this.syncError = '';
+    this.syncStatus = `Saved backup file (speedy-robin-${dateTag}.json).`;
+  }
+
+  private async handleLoadBackupFile(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const restored = parseImportedState(text);
+      this.scoreDrafts = {};
+      this.scoreErrors = {};
+      this.lastSkippedPair = null;
+      this.commitState(restored);
+      this.syncError = '';
+      this.syncStatus = `Restored ${restored.players.length} players and ${restored.matches.length} matches from "${file.name}".`;
+    } catch (err) {
+      this.syncError = err instanceof Error ? err.message : 'Failed to read backup file.';
+      this.syncStatus = '';
+    }
   }
 
   // --- Match Lifecycle ---
@@ -605,10 +794,28 @@ export class RobinApp extends LitElement {
           <div class="topbar-actions">
             <button
               class="btn btn-secondary"
-              @click=${() => (this.showNewEventForm = !this.showNewEventForm)}
+              @click=${this.openNewEventForm}
             >
               New Event
             </button>
+
+            <button
+              class="btn btn-secondary"
+              title="Download progress as a JSON backup file"
+              @click=${this.handleSaveBackupFile}
+            >
+              Save File
+            </button>
+
+            <label class="btn btn-secondary file-btn" title="Restore progress from a JSON backup file">
+              Load File
+              <input
+                type="file"
+                accept=".json,application/json"
+                hidden
+                @change=${this.handleLoadBackupFile}
+              />
+            </label>
 
             <button
               class="btn btn-ghost"
@@ -627,27 +834,7 @@ export class RobinApp extends LitElement {
           </div>
         </header>
 
-        ${this.showNewEventForm
-          ? html`
-              <form class="banner-form" @submit=${this.handleStartNewEvent}>
-                <span>Start a new event and carry over all players' current Elo ratings:</span>
-                <input
-                  type="text"
-                  placeholder="Event name (e.g. Friday Speedy RR)"
-                  .value=${this.newEventName}
-                  @input=${(e: Event) => (this.newEventName = (e.target as HTMLInputElement).value)}
-                />
-                <button type="submit" class="btn btn-primary">Start & Carry Over</button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  @click=${() => (this.showNewEventForm = false)}
-                >
-                  Cancel
-                </button>
-              </form>
-            `
-          : nothing}
+        ${this.showNewEventForm ? this.renderNewEventPanel() : nothing}
 
         <nav class="tabs">
           <button
@@ -686,6 +873,28 @@ export class RobinApp extends LitElement {
     `;
   }
 
+  private renderNewEventPanel() {
+    return html`
+      <form class="banner-form" @submit=${this.handleStartNewEvent}>
+        <strong>New Event:</strong>
+        <input
+          type="text"
+          placeholder="Event name (e.g. Friday Speedy RR)"
+          .value=${this.newEventName}
+          @input=${(e: Event) => (this.newEventName = (e.target as HTMLInputElement).value)}
+        />
+        <button type="submit" class="btn btn-primary">Start Event</button>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          @click=${() => (this.showNewEventForm = false)}
+        >
+          Cancel
+        </button>
+      </form>
+    `;
+  }
+
   private renderTablesTab() {
     const diag = evaluateMatchups(
       this.appState.players,
@@ -721,11 +930,11 @@ export class RobinApp extends LitElement {
           <div>
             <h2>Live Tables (Single Set to 11)</h2>
             <p class="muted">
-              Standard 11-point sets, win by 2. Timer speed:
+              Standard 11-point sets, win by 2. Event clock:
               <strong class="mono">
-                ${this.activeMatches.length === 0
-                  ? `Paused (0/${tableNumbers.length})`
-                  : `${this.activeMatches.length}/${Math.max(1, tableNumbers.length)}x`}
+                ${this.currentEventMatches.length === 0
+                  ? 'Not started'
+                  : formatWait(this.appState.scaledClockMs / 1000)}
               </strong>
             </p>
           </div>
@@ -1017,7 +1226,12 @@ export class RobinApp extends LitElement {
           <div class="player-score-row">
             <div class="player-info">
               <strong>${pA?.name ?? 'Unknown'}</strong>
-              <span class="mono muted">${pA?.rating ?? DEFAULT_RATING}</span>
+              <span
+                class="mono elo-val"
+                style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}"
+              >
+                ${pA?.rating ?? DEFAULT_RATING}
+              </span>
             </div>
             <input
               type="number"
@@ -1034,7 +1248,12 @@ export class RobinApp extends LitElement {
           <div class="player-score-row">
             <div class="player-info">
               <strong>${pB?.name ?? 'Unknown'}</strong>
-              <span class="mono muted">${pB?.rating ?? DEFAULT_RATING}</span>
+              <span
+                class="mono elo-val"
+                style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}"
+              >
+                ${pB?.rating ?? DEFAULT_RATING}
+              </span>
             </div>
             <input
               type="number"
@@ -1115,7 +1334,12 @@ export class RobinApp extends LitElement {
               >
                 ×
               </button>
-              <span class="mono muted">(${pA?.rating})</span>
+              <span
+                class="mono elo-val"
+                style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}"
+              >
+                (${pA?.rating})
+              </span>
             </span>
             <span class="vs">vs</span>
             <span class="player-chip">
@@ -1128,17 +1352,23 @@ export class RobinApp extends LitElement {
               >
                 ×
               </button>
-              <span class="mono muted">(${pB?.rating})</span>
+              <span
+                class="mono elo-val"
+                style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}"
+              >
+                (${pB?.rating})
+              </span>
             </span>
           </div>
           <div class="pill-row">
-            <span class="pill pill-yellow">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
-            <span class="pill pill-peach">Δ Elo ${recommended.eloDiff}</span>
-            <span class="pill ${recommended.priorMeetings === 0 ? 'pill-mint' : 'pill-lavender'}">
-              ${recommended.priorMeetings === 0
-                ? 'Fresh matchup'
-                : `${recommended.priorMeetings} prior`}
-            </span>
+            <span class="pill pill-yellow mono">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
+            ${recommended.lastScoreA || recommended.lastScoreB
+              ? html`
+                  <span class="pill pill-mint mono">
+                    Last: ${recommended.lastScoreA ?? '—'} / ${recommended.lastScoreB ?? '—'}
+                  </span>
+                `
+              : nothing}
           </div>
         </div>
 
@@ -1177,24 +1407,31 @@ export class RobinApp extends LitElement {
       <div class="queue-row">
         <div>
           <div class="matchup-names">
-            <strong>${pA?.name}</strong> <span class="mono muted">(${pA?.rating})</span>
+            <strong>${pA?.name}</strong>
+            <span class="mono elo-val" style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}">
+              (${pA?.rating})
+            </span>
             <span class="vs">vs</span>
-            <strong>${pB?.name}</strong> <span class="mono muted">(${pB?.rating})</span>
+            <strong>${pB?.name}</strong>
+            <span class="mono elo-val" style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}">
+              (${pB?.rating})
+            </span>
           </div>
           <div class="pill-row">
             ${s.hasOverduePlayer
               ? html`<span class="pill pill-danger">Overdue priority</span>`
               : nothing}
-            <span class="pill pill-lavender">Fit ${Math.round(s.totalScore * 100)}%</span>
-            <span class="pill pill-yellow">Wait ${formatWait(s.avgWaitSeconds)}</span>
-            <span class="pill pill-peach">Δ Elo ${s.eloDiff}</span>
-            <span class="pill ${s.isImmediateRematch ? 'pill-warn' : s.priorMeetings === 0 ? 'pill-mint' : 'pill-pink'}">
-              ${s.isImmediateRematch
-                ? 'Immediate rematch'
-                : s.priorMeetings === 0
-                  ? 'New pairing'
-                  : `${s.priorMeetings} prior`}
-            </span>
+            <span class="pill pill-lavender mono">Fit ${Math.round(s.totalScore * 100)}%</span>
+            <span class="pill pill-yellow mono">Wait ${formatWait(s.avgWaitSeconds)}</span>
+            ${s.lastScoreA || s.lastScoreB
+              ? html`
+                  <span class="pill ${s.isImmediateRematch ? 'pill-warn' : 'pill-mint'} mono">
+                    ${s.isImmediateRematch
+                      ? `Rematch (${s.lastScoreA ?? '—'} / ${s.lastScoreB ?? '—'})`
+                      : `Last: ${s.lastScoreA ?? '—'} / ${s.lastScoreB ?? '—'}`}
+                  </span>
+                `
+              : nothing}
           </div>
         </div>
         <button
@@ -1209,19 +1446,23 @@ export class RobinApp extends LitElement {
   }
 
   private renderPlayersTab() {
-    const busyIds = new Set<string>();
+    const busyTableByPlayerId = new Map<string, number>();
     for (const m of this.activeMatches) {
-      busyIds.add(m.playerAId);
-      busyIds.add(m.playerBId);
+      busyTableByPlayerId.set(m.playerAId, m.tableNumber);
+      busyTableByPlayerId.set(m.playerBId, m.tableNumber);
     }
 
     const sorted = [...this.appState.players].sort((a, b) => b.rating - a.rating);
+    const currentIds = new Set(this.appState.players.map((p) => p.id));
+    const availableSaved = this.allKnownPlayers
+      .filter((p) => !currentIds.has(p.id))
+      .sort((a, b) => b.rating - a.rating);
 
     return html`
-      <section class="section">
+      <section class="section two-col">
         <div class="card">
           <div class="section-header">
-            <h3>Add Player to Pool</h3>
+            <h3>Add Player (Anytime)</h3>
             <button class="btn btn-secondary btn-sm" @click=${this.loadSamplePlayers}>
               Load Sample Players
             </button>
@@ -1239,19 +1480,141 @@ export class RobinApp extends LitElement {
               min="100"
               max="3500"
               placeholder="1500"
-              title="Starting Elo (default 1500, or carry-over rating)"
+              title="Starting Elo (default 1500)"
               .value=${this.newPlayerRating}
               @input=${(e: Event) => (this.newPlayerRating = (e.target as HTMLInputElement).value)}
             />
-            <input
-              type="text"
-              placeholder="Carry-over event (optional)"
-              .value=${this.newPlayerCarryOver}
-              @input=${(e: Event) =>
-                (this.newPlayerCarryOver = (e.target as HTMLInputElement).value)}
-            />
-            <button type="submit" class="btn btn-primary">Add Player</button>
+            <button type="submit" class="btn btn-primary">Add</button>
           </form>
+
+          <hr class="divider" />
+          <div class="form-field" style="margin-bottom: 0.6rem;">
+            <label>
+              Elo Collapse Toward 1500:
+              <span class="mono">${this.eloCollapsePct}%</span>
+            </label>
+            <div class="inline-control">
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                style="flex: 1; accent-color: var(--accent);"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Number((e.target as HTMLInputElement).value))}
+              />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="5"
+                style="width: 72px;"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Math.max(
+                    0,
+                    Math.min(100, Number((e.target as HTMLInputElement).value) || 0)
+                  ))}
+              />
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
+                @mouseenter=${() => (this.previewingCollapse = true)}
+                @mouseleave=${() => (this.previewingCollapse = false)}
+                @focus=${() => (this.previewingCollapse = true)}
+                @blur=${() => (this.previewingCollapse = false)}
+                @click=${() => {
+                  this.previewingCollapse = false;
+                  this.collapseCurrentPoolElo();
+                }}
+              >
+                Collapse Elo
+              </button>
+            </div>
+          </div>
+
+          ${availableSaved.length > 0
+            ? html`
+                <div class="section-header" style="margin-bottom: 0.45rem;">
+                  <strong class="small">Add from Saved Pool (${availableSaved.length})</strong>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    @click=${this.addAllSavedPlayersToCurrentEvent}
+                  >
+                    Add All
+                  </button>
+                </div>
+                <div class="pill-row">
+                  ${availableSaved.map((p) => {
+                    const previewRating = this.applyEloCollapse(p.rating, this.eloCollapsePct);
+                    return html`
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        title="Add ${p.name} to this event"
+                        @click=${() => this.addKnownPlayerToCurrentEvent(p)}
+                      >
+                        + ${p.name}
+                        <span class="mono muted">
+                          ${previewRating !== p.rating
+                            ? `(${p.rating} → ${previewRating})`
+                            : `(${p.rating})`}
+                        </span>
+                      </button>
+                    `;
+                  })}
+                </div>
+              `
+            : nothing}
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h3>Import Players from CSV</h3>
+            <label class="btn btn-secondary btn-sm file-btn">
+              Upload CSV
+              <input
+                type="file"
+                accept=".csv,text/csv,text/plain"
+                hidden
+                @change=${this.handleCsvImportFile}
+              />
+            </label>
+          </div>
+          <textarea
+            class="csv-textarea"
+            rows="3"
+            placeholder="Name, Elo&#10;Alex Chen, 1580&#10;Maya Patel, 1565"
+            .value=${this.csvImportText}
+            @input=${(e: Event) =>
+              this.handleCsvImportInput((e.target as HTMLTextAreaElement).value)}
+          ></textarea>
+          ${this.csvImportEntries.length > 0
+            ? html`
+                <div class="pill-row" style="margin-top: 0.45rem;">
+                  ${this.csvImportEntries.slice(0, 8).map(
+                    (entry) =>
+                      html`<span class="pill pill-mint">${entry.name} (${entry.rating})</span>`
+                  )}
+                  ${this.csvImportEntries.length > 8
+                    ? html`<span class="pill">+${this.csvImportEntries.length - 8} more</span>`
+                    : nothing}
+                </div>
+              `
+            : nothing}
+          <div class="row-actions" style="margin-top: 0.6rem;">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              ?disabled=${this.csvImportEntries.length === 0}
+              @click=${this.addCsvPlayersToCurrentEvent}
+            >
+              Add ${this.csvImportEntries.length} CSV Players to Event
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1265,6 +1628,7 @@ export class RobinApp extends LitElement {
                   <thead>
                     <tr>
                       <th>#</th>
+                      <th>Active</th>
                       <th>Player</th>
                       <th>Rating</th>
                       <th>W - L</th>
@@ -1277,7 +1641,8 @@ export class RobinApp extends LitElement {
                     ${sorted.map((p, idx) => {
                       const net = p.rating - p.startingRating;
                       const ptDiff = p.pointsFor - p.pointsAgainst;
-                      const isPlaying = busyIds.has(p.id);
+                      const playingTable = busyTableByPlayerId.get(p.id);
+                      const isPlaying = playingTable !== undefined;
                       const refClock =
                         p.lastPlayedClockMs !== undefined
                           ? (p.lastPlayedClockMs ?? p.joinedClockMs ?? 0)
@@ -1290,16 +1655,42 @@ export class RobinApp extends LitElement {
                         <tr class=${p.active ? '' : 'row-muted'}>
                           <td class="mono">${idx + 1}</td>
                           <td>
+                            <input
+                              type="checkbox"
+                              aria-label="Toggle ${p.name} active"
+                              title=${isPlaying
+                                ? 'Cannot toggle while playing'
+                                : p.active
+                                  ? 'Uncheck to mark absent'
+                                  : 'Check to mark active'}
+                              .checked=${p.active}
+                              ?disabled=${isPlaying}
+                              @change=${() => this.togglePlayerActive(p.id)}
+                            />
+                          </td>
+                          <td>
                             <strong>${p.name}</strong>
-                            ${p.carryOverFrom
-                              ? html`<div class="muted small">Carry-over: ${p.carryOverFrom}</div>`
-                              : nothing}
+                            <div class="muted small mono">${p.id}</div>
                           </td>
                           <td class="mono">
-                            <strong>${p.rating}</strong>
-                            <span class=${net > 0 ? 'delta-pos' : net < 0 ? 'delta-neg' : 'muted'}>
-                              (${net >= 0 ? `+${net}` : net})
-                            </span>
+                            ${this.previewingCollapse &&
+                            this.eloCollapsePct > 0 &&
+                            this.applyEloCollapse(p.rating, this.eloCollapsePct) !== p.rating
+                              ? html`
+                                  <strong class="elo-collapse-flash">
+                                    ${this.applyEloCollapse(p.rating, this.eloCollapsePct)}
+                                  </strong>
+                                `
+                              : html`
+                                  <strong style="color: ${getEloColor(p.rating)}">
+                                    ${p.rating}
+                                  </strong>
+                                  <span
+                                    class=${net > 0 ? 'delta-pos' : net < 0 ? 'delta-neg' : 'muted'}
+                                  >
+                                    (${net >= 0 ? `+${net}` : net})
+                                  </span>
+                                `}
                           </td>
                           <td class="mono">${p.wins} - ${p.losses}</td>
                           <td class="mono">
@@ -1308,19 +1699,12 @@ export class RobinApp extends LitElement {
                           </td>
                           <td>
                             ${isPlaying
-                              ? html`<span class="badge badge-live">Playing</span>`
+                              ? html`<span class="badge badge-live mono">Table ${playingTable}</span>`
                               : p.active
-                                ? html`<span class="badge">Waiting ${formatWait(waitSec)}</span>`
+                                ? html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
                                 : html`<span class="badge badge-muted">Absent</span>`}
                           </td>
                           <td class="row-actions">
-                            <button
-                              class="btn btn-ghost btn-sm"
-                              ?disabled=${isPlaying}
-                              @click=${() => this.togglePlayerActive(p.id)}
-                            >
-                              ${p.active ? 'Mark Absent' : 'Mark Present'}
-                            </button>
                             <button
                               class="btn btn-ghost btn-sm"
                               ?disabled=${isPlaying}
@@ -1492,22 +1876,44 @@ export class RobinApp extends LitElement {
           <h3>Setup Guide (GitHub Pages + Sheets)</h3>
           <ol class="guide-list">
             <li>
-              In <strong>Google Cloud Console</strong>, create or select a project and enable the
-              <strong>Google Sheets API</strong>.
+              Open
+              <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer"
+                >Google Cloud Console</a
+              >, create or select a project, and enable the
+              <a
+                href="https://console.cloud.google.com/apis/library/sheets.googleapis.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Google Sheets API</a
+              >.
             </li>
             <li>
-              Under <strong>APIs & Services → Credentials</strong>, create an
-              <strong>OAuth 2.0 Client ID</strong> of type <em>Web application</em>.
+              In the
+              <a
+                href="https://console.cloud.google.com/apis/credentials/consent"
+                target="_blank"
+                rel="noopener noreferrer"
+                >OAuth Consent Screen</a
+              >, choose <em>External</em> and add your admin email(s) under <strong>Test users</strong>.
             </li>
             <li>
-              Add your site origin to <strong>Authorized JavaScript origins</strong> (e.g.
+              In
+              <a
+                href="https://console.cloud.google.com/apis/credentials"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Credentials</a
+              >, click <strong>Create Credentials → OAuth client ID</strong> (<em>Web application</em>)
+              and add your site origin to <strong>Authorized JavaScript origins</strong> (e.g.
               <code>https://&lt;username&gt;.github.io</code> and
-              <code>http://localhost:5173</code> for local dev).
+              <code>http://localhost:5173</code>).
             </li>
             <li>
-              Create a blank Google Sheet, paste its URL above, and click
-              <strong>Sign in with Google</strong>. Speedy Robin will automatically create
-              <code>Events</code>, <code>Players</code>, and <code>Matches</code> tabs.
+              Create a blank sheet at
+              <a href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new</a>,
+              paste its URL above, and click <strong>Sign in with Google</strong>. Speedy Robin will
+              automatically create <code>Events</code>, <code>Players</code>, and
+              <code>Matches</code> tabs.
             </li>
           </ol>
         </div>
@@ -1949,7 +2355,7 @@ export class RobinApp extends LitElement {
 
     .add-player-form {
       display: grid;
-      grid-template-columns: 2fr 1fr 1.5fr auto;
+      grid-template-columns: 2fr 1fr auto;
       gap: 0.5rem;
     }
 
@@ -2009,6 +2415,44 @@ export class RobinApp extends LitElement {
     .btn:disabled {
       opacity: 0.45;
       cursor: not-allowed;
+    }
+
+    .file-btn {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .new-event-panel {
+      margin: 0.5rem 0 1rem;
+      border-color: var(--accent);
+    }
+
+    .pool-checklist {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      max-height: 150px;
+      overflow-y: auto;
+      padding: 0.5rem;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+    }
+
+    .pool-item {
+      font-size: 0.84rem;
+    }
+
+    .csv-textarea {
+      width: 100%;
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.45rem 0.6rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      resize: vertical;
     }
 
     .btn-sm {
@@ -2131,6 +2575,23 @@ export class RobinApp extends LitElement {
       font-weight: 600;
     }
 
+    @keyframes collapseFlashOnce {
+      0% {
+        color: #ff922b;
+      }
+      50% {
+        color: #d9480f;
+      }
+      100% {
+        color: #e8590c;
+      }
+    }
+
+    .elo-collapse-flash {
+      color: #e8590c;
+      animation: collapseFlashOnce 0.45s ease-out 1;
+    }
+
     .muted {
       color: var(--text-muted);
     }
@@ -2141,6 +2602,11 @@ export class RobinApp extends LitElement {
 
     .mono {
       font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .elo-val {
+      font-weight: 700;
     }
 
     .empty {
@@ -2174,6 +2640,16 @@ export class RobinApp extends LitElement {
 
     .guide-list strong {
       color: var(--text);
+    }
+
+    .guide-list a {
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: underline;
+    }
+
+    .guide-list a:hover {
+      color: var(--accent-hover);
     }
 
     code {
