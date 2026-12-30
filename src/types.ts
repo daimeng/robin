@@ -61,14 +61,14 @@ export interface MatchmakingWeights {
 }
 
 export const DEFAULT_WEIGHTS: MatchmakingWeights = {
-  waitWeight: 0.4,
-  eloWeight: 0.3,
-  varietyWeight: 0.3,
+  waitWeight: 0.5,
+  eloWeight: 0.5,
+  varietyWeight: 0.5,
 };
 
 export interface MatchmakingConstraints {
-  /** Minimum cooldown in seconds after a player finishes a set (0 = disabled) */
-  minWaitSeconds: number;
+  /** Minimum cooldown in seconds after finishing a set before playing again (0 = off) */
+  cooldownSeconds: number;
   /** Whether max wait time is auto-computed from players & tables */
   autoMaxWait: boolean;
   /** Manual max wait time in seconds when autoMaxWait is false (0 = disabled) */
@@ -79,18 +79,21 @@ export interface MatchmakingConstraints {
   scoreImpactEnabled: boolean;
   /** Max times any two players can meet in the same event (0 = unlimited) */
   maxMatchupRepeats: number;
-  /** If true, a (k+1)-th meeting only occurs once all legal non-time-blocked pairs have met k times */
+  /** If true, repeat counts across legal pairs stay within a max difference of 1 */
   lockstepRepeats: boolean;
+  /** If false, blocks immediate back-to-back rematches for either player */
+  allowImmediateRematch: boolean;
 }
 
 export const DEFAULT_CONSTRAINTS: MatchmakingConstraints = {
-  minWaitSeconds: 120,
+  cooldownSeconds: 180,
   autoMaxWait: true,
   maxWaitSeconds: 480,
   maxEloGap: 800,
   scoreImpactEnabled: true,
   maxMatchupRepeats: 0,
   lockstepRepeats: true,
+  allowImmediateRematch: false,
 };
 
 export interface MatchSuggestion {
@@ -105,8 +108,7 @@ export interface MatchSuggestion {
   avgWaitSeconds: number;
   isImmediateRematch: boolean;
   hasOverduePlayer: boolean;
-  lastScoreA?: string;
-  lastScoreB?: string;
+  lastPairScore?: string;
 }
 
 export interface AppState {
@@ -118,6 +120,6 @@ export interface AppState {
   matches: Match[];
   weights: MatchmakingWeights;
   constraints: MatchmakingConstraints;
-  /** Scaled event clock in milliseconds (advances at activeGames / tableCount speed) */
+  /** Event clock in milliseconds */
   scaledClockMs: number;
 }

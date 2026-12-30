@@ -1,15 +1,14 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { calculateSetElo, getEloColor, validateSetScore } from './engine/elo.ts';
-import { evaluateMatchups } from './engine/matchmaker.ts';
+import { getEloColor } from './engine/elo.ts';
+import { buildViableMatchQueue } from './engine/matchmaker.ts';
+import * as store from './engine/store.ts';
 import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts';
 import {
   createInitialState,
   exportStateToJson,
-  generatePlayerSlugId,
   loadLocalState,
   loadSheetsConfig,
-  mergeKnownPlayers,
   parseImportedState,
   parsePlayersCsv,
   saveLocalState,
@@ -23,20 +22,17 @@ import type {
   MatchmakingConstraints,
   MatchSuggestion,
   Player,
-  RobinEvent,
 } from './types.ts';
 
 type ActiveTab = 'tables' | 'players' | 'history' | 'admin';
+
+const SHOW_GOOGLE_SHEETS = false;
 
 function formatWait(seconds: number): string {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s`;
   const mins = Math.floor(seconds / 60);
   const secs = Math.round(seconds % 60);
   return `${mins}m ${secs.toString().padStart(2, '0')}s`;
-}
-
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 @customElement('robin-app')
@@ -64,6 +60,9 @@ export class RobinApp extends LitElement {
   @state() private csvImportText = '';
   @state() private csvImportEntries: CsvPlayerEntry[] = [];
 
+  // Floating testing panel (outside main page body; open by default)
+  @state() private showTestingPanel = true;
+
   // Google Sheets sync status
   @state() private googleSignedIn = false;
   @state() private sheetTitle = '';
@@ -82,10 +81,9 @@ export class RobinApp extends LitElement {
       const dt = Math.max(0, realNow - this.lastTickRealMs);
       this.lastTickRealMs = realNow;
 
-      const eventStarted = this.currentEventMatches.length > 0;
-      if (eventStarted && dt > 0) {
-        const nextClock = this.appState.scaledClockMs + dt;
-        this.appState = { ...this.appState, scaledClockMs: nextClock };
+      const next = store.tickEventClock(this.appState, dt);
+      if (next !== this.appState) {
+        this.appState = next;
         saveLocalState(this.appState);
       }
     }, 1000);
@@ -111,74 +109,45 @@ export class RobinApp extends LitElement {
   }
 
   private getPlayer(id: string): Player | undefined {
-    return this.appState.players.find((p) => p.id === id);
+    return (
+      this.appState.players.find((p) => p.id === id) ??
+      this.allKnownPlayers.find((p) => p.id === id)
+    );
   }
 
   private get currentEventMatches(): Match[] {
-    return this.appState.matches.filter((m) => m.eventId === this.appState.currentEvent.id);
+    return store.getCurrentEventMatches(this.appState);
   }
 
   private get activeMatches(): Match[] {
-    return this.currentEventMatches.filter((m) => m.status === 'in_progress');
+    return store.getActiveMatches(this.appState);
   }
 
   private get eventTables(): number[] {
-    const evt = this.appState.currentEvent;
-    if (Array.isArray(evt.tables)) return evt.tables;
-    return Array.from({ length: Math.max(0, evt.tableCount) }, (_, i) => i + 1);
+    return store.getEventTables(this.appState);
   }
 
   private get openTableNumbers(): number[] {
-    const busyTables = new Set(this.activeMatches.map((m) => m.tableNumber));
-    return this.eventTables.filter((t) => !busyTables.has(t));
+    return store.getOpenTableNumbers(this.appState);
   }
 
   // --- Player Management ---
 
   private get allKnownPlayers(): Player[] {
-    return mergeKnownPlayers(this.appState.knownPlayers, this.appState.players);
-  }
-
-  private get allExistingPlayerIds(): string[] {
-    return this.allKnownPlayers.map((p) => p.id);
+    return store.getAllKnownPlayers(this.appState);
   }
 
   private handleAddPlayer(e: Event): void {
     e.preventDefault();
-    const name = this.newPlayerName.trim();
-    if (!name) return;
     const parsedRating = Number.parseInt(this.newPlayerRating, 10);
-    const startingRating = Number.isFinite(parsedRating) && parsedRating > 0 ? parsedRating : DEFAULT_RATING;
-
-    const player: Player = {
-      id: generatePlayerSlugId(name, this.allExistingPlayerIds),
-      name,
-      rating: startingRating,
-      startingRating,
-      active: true,
-      gamesPlayed: 0,
-      wins: 0,
-      losses: 0,
-      pointsFor: 0,
-      pointsAgainst: 0,
-      lastPlayedAt: null,
-      joinedAt: Date.now(),
-      lastPlayedClockMs: null,
-      joinedClockMs: this.appState.scaledClockMs,
-    };
-
-    const nextPlayers = [...this.appState.players, player];
-    this.commitState({
-      ...this.appState,
-      players: nextPlayers,
-      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-    });
+    const next = store.addPlayer(this.appState, this.newPlayerName, parsedRating);
+    if (next === this.appState) return;
+    this.commitState(next);
     this.newPlayerName = '';
     this.newPlayerRating = String(DEFAULT_RATING);
   }
 
   private loadSamplePlayers(): void {
-    const now = Date.now();
     const samples: Array<{ name: string; rating: number }> = [
       { name: 'Alex Chen', rating: 2380 },
       { name: 'Maya Patel', rating: 2120 },
@@ -187,89 +156,108 @@ export class RobinApp extends LitElement {
       { name: 'Priya Nair', rating: 1320 },
       { name: 'Chris Kim', rating: 1040 },
     ];
-    const existingNames = new Set(this.appState.players.map((p) => p.name.toLowerCase()));
-    const usedIds = new Set(this.allExistingPlayerIds);
-    const toAdd: Player[] = [];
-    for (let idx = 0; idx < samples.length; idx++) {
-      const s = samples[idx];
+    let next = this.appState;
+    const existingNames = new Set(next.players.map((p) => p.name.toLowerCase()));
+    const knownByName = new Map(
+      store.getAllKnownPlayers(next).map((p) => [p.name.toLowerCase(), p])
+    );
+
+    for (const s of samples) {
       if (existingNames.has(s.name.toLowerCase())) continue;
-      const id = generatePlayerSlugId(s.name, usedIds);
-      usedIds.add(id);
-      toAdd.push({
-        id,
-        name: s.name,
-        rating: s.rating,
-        startingRating: s.rating,
-        active: true,
-        gamesPlayed: 0,
-        wins: 0,
-        losses: 0,
-        pointsFor: 0,
-        pointsAgainst: 0,
-        lastPlayedAt: null,
-        joinedAt: now - (samples.length - idx) * 10_000,
-        lastPlayedClockMs: null,
-        joinedClockMs: this.appState.scaledClockMs,
-      });
+      const existingKnown = knownByName.get(s.name.toLowerCase());
+      if (existingKnown) {
+        next = store.addKnownPlayer(next, existingKnown, 0);
+      } else {
+        next = store.addPlayer(next, s.name, s.rating);
+      }
+      existingNames.add(s.name.toLowerCase());
+    }
+    if (next !== this.appState) {
+      this.commitState(next);
+    }
+  }
+
+  private loadFakeMatchHistory(): void {
+    let next = this.appState;
+    if (next.players.filter((p) => p.active).length < 2) {
+      this.loadSamplePlayers();
+      next = this.appState;
+    }
+    const activeEligible = next.players.filter((p) => p.active);
+    if (activeEligible.length < 2) return;
+
+    const tables = store.getEventTables(next);
+    if (tables.length === 0) {
+      next = store.addTable(next);
+    }
+    const useTable = store.getOpenTableNumbers(next)[0] ?? store.getEventTables(next)[0];
+    if (useTable === undefined) return;
+
+    const matchCount = 12;
+    const baseWallMs = Date.now() - matchCount * 4 * 60_000;
+
+    for (let i = 0; i < matchCount; i++) {
+      const pool = next.players.filter(
+        (p) => p.active && !store.isPlayerInActiveMatch(next, p.id)
+      );
+      if (pool.length < 2) break;
+      const idxA = Math.floor(Math.random() * pool.length);
+      let idxB = Math.floor(Math.random() * (pool.length - 1));
+      if (idxB >= idxA) idxB++;
+      const pA = pool[idxA];
+      const pB = pool[idxB];
+
+      const expectedA = 1 / (1 + Math.pow(10, (pB.rating - pA.rating) / 400));
+      const aWon = Math.random() < expectedA;
+      const isDeuce = Math.random() < 0.18;
+      let winScore = 11;
+      let loseScore = Math.floor(Math.random() * 10);
+      if (isDeuce) {
+        const extra = Math.floor(Math.random() * 4);
+        loseScore = 10 + extra;
+        winScore = loseScore + 2;
+      }
+      const scoreA = aWon ? winScore : loseScore;
+      const scoreB = aWon ? loseScore : winScore;
+
+      const startedWall = baseWallMs + i * 4 * 60_000;
+      const completedWall = startedWall + (180 + Math.floor(Math.random() * 120)) * 1000;
+
+      next = store.startMatch(next, pA.id, pB.id, useTable, startedWall);
+      const live = store.getActiveMatches(next).find((m) => m.tableNumber === useTable);
+      if (!live) continue;
+      next = store.tickEventClock(next, (180 + Math.floor(Math.random() * 90)) * 1000);
+      const res = store.completeMatch(next, live.id, scoreA, scoreB, completedWall);
+      if (!res.error) next = res.state;
     }
 
-    if (toAdd.length > 0) {
-      const nextPlayers = [...this.appState.players, ...toAdd];
-      this.commitState({
-        ...this.appState,
-        players: nextPlayers,
-        knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-      });
-    }
+    this.commitState(next);
   }
 
   private togglePlayerActive(playerId: string): void {
-    this.commitState({
-      ...this.appState,
-      players: this.appState.players.map((p) =>
-        p.id === playerId ? { ...p, active: !p.active } : p
-      ),
-    });
+    this.commitState(store.togglePlayerActive(this.appState, playerId));
+  }
+
+  private toggleAllPlayersActive(active: boolean): void {
+    this.commitState(store.toggleAllPlayersActive(this.appState, active));
   }
 
   private markPlayerAbsent(playerId: string): void {
-    const isPlaying = this.activeMatches.some(
-      (m) => m.playerAId === playerId || m.playerBId === playerId
-    );
-    if (isPlaying) return;
-    this.commitState({
-      ...this.appState,
-      players: this.appState.players.map((p) =>
-        p.id === playerId ? { ...p, active: false } : p
-      ),
-    });
+    this.commitState(store.markPlayerAbsent(this.appState, playerId));
   }
 
   private markBothAbsent(playerAId: string, playerBId: string): void {
-    this.commitState({
-      ...this.appState,
-      players: this.appState.players.map((p) =>
-        p.id === playerAId || p.id === playerBId ? { ...p, active: false } : p
-      ),
-    });
+    this.commitState(store.markBothAbsent(this.appState, playerAId, playerBId));
   }
 
   private removePlayer(playerId: string): void {
-    const isPlaying = this.activeMatches.some(
-      (m) => m.playerAId === playerId || m.playerBId === playerId
-    );
-    if (isPlaying) return;
-    this.commitState({
-      ...this.appState,
-      players: this.appState.players.filter((p) => p.id !== playerId),
-    });
+    this.commitState(store.removePlayer(this.appState, playerId));
   }
 
-  // --- Event Management (Carry Over Rankings & CSV Import) ---
+  // --- Event & Table Management ---
 
   private applyEloCollapse(rating: number, collapsePct: number): number {
-    const pct = Math.max(0, Math.min(100, collapsePct));
-    return DEFAULT_RATING + Math.trunc((rating - DEFAULT_RATING) * (1 - pct / 100));
+    return store.applyEloCollapse(rating, collapsePct);
   }
 
   private handleCsvImportInput(raw: string): void {
@@ -287,122 +275,23 @@ export class RobinApp extends LitElement {
   }
 
   private addCsvPlayersToCurrentEvent(): void {
-    const entries = parsePlayersCsv(this.csvImportText);
-    if (entries.length === 0) return;
-
-    const now = Date.now();
-    const usedIds = new Set(this.allExistingPlayerIds);
-    const toAdd: Player[] = entries.map((entry) => {
-      const id = generatePlayerSlugId(entry.name, usedIds);
-      usedIds.add(id);
-      return {
-        id,
-        name: entry.name,
-        rating: entry.rating,
-        startingRating: entry.rating,
-        carryOverFrom: entry.rating !== DEFAULT_RATING ? 'CSV Import' : undefined,
-        active: true,
-        gamesPlayed: 0,
-        wins: 0,
-        losses: 0,
-        pointsFor: 0,
-        pointsAgainst: 0,
-        lastPlayedAt: null,
-        joinedAt: now,
-        lastPlayedClockMs: null,
-        joinedClockMs: this.appState.scaledClockMs,
-      };
-    });
-
-    const nextPlayers = [...this.appState.players, ...toAdd];
-    this.commitState({
-      ...this.appState,
-      players: nextPlayers,
-      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-    });
+    const next = store.addPlayersFromCsv(this.appState, this.csvImportText);
+    if (next === this.appState) return;
+    this.commitState(next);
     this.csvImportText = '';
     this.csvImportEntries = [];
   }
 
   private addKnownPlayerToCurrentEvent(knownPlayer: Player): void {
-    if (this.appState.players.some((p) => p.id === knownPlayer.id)) return;
-    const now = Date.now();
-    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
-    const nextRating = this.applyEloCollapse(knownPlayer.rating, collapsePct);
-    const joined: Player = {
-      ...knownPlayer,
-      rating: nextRating,
-      startingRating: nextRating,
-      active: true,
-      gamesPlayed: 0,
-      wins: 0,
-      losses: 0,
-      pointsFor: 0,
-      pointsAgainst: 0,
-      lastPlayedAt: null,
-      joinedAt: now,
-      lastPlayedClockMs: null,
-      joinedClockMs: this.appState.scaledClockMs,
-    };
-    const nextPlayers = [...this.appState.players, joined];
-    this.commitState({
-      ...this.appState,
-      players: nextPlayers,
-      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-    });
+    this.commitState(store.addKnownPlayer(this.appState, knownPlayer, this.eloCollapsePct));
   }
 
   private collapseCurrentPoolElo(): void {
-    if (this.appState.players.length === 0) return;
-    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
-    if (collapsePct === 0) return;
-    const nextPlayers = this.appState.players.map((p) => {
-      const nextRating = this.applyEloCollapse(p.rating, collapsePct);
-      return {
-        ...p,
-        rating: nextRating,
-        startingRating: nextRating,
-      };
-    });
-    this.commitState({
-      ...this.appState,
-      players: nextPlayers,
-      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-    });
+    this.commitState(store.collapseCurrentPoolElo(this.appState, this.eloCollapsePct));
   }
 
   private addAllSavedPlayersToCurrentEvent(): void {
-    const currentIds = new Set(this.appState.players.map((p) => p.id));
-    const available = this.allKnownPlayers.filter((p) => !currentIds.has(p.id));
-    if (available.length === 0) return;
-
-    const now = Date.now();
-    const collapsePct = Math.max(0, Math.min(100, this.eloCollapsePct));
-    const toAdd: Player[] = available.map((knownPlayer) => {
-      const nextRating = this.applyEloCollapse(knownPlayer.rating, collapsePct);
-      return {
-        ...knownPlayer,
-        rating: nextRating,
-        startingRating: nextRating,
-        active: true,
-        gamesPlayed: 0,
-        wins: 0,
-        losses: 0,
-        pointsFor: 0,
-        pointsAgainst: 0,
-        lastPlayedAt: null,
-        joinedAt: now,
-        lastPlayedClockMs: null,
-        joinedClockMs: this.appState.scaledClockMs,
-      };
-    });
-
-    const nextPlayers = [...this.appState.players, ...toAdd];
-    this.commitState({
-      ...this.appState,
-      players: nextPlayers,
-      knownPlayers: mergeKnownPlayers(this.appState.knownPlayers, nextPlayers),
-    });
+    this.commitState(store.addAllSavedPlayers(this.appState, this.eloCollapsePct));
   }
 
   private openNewEventForm(): void {
@@ -411,60 +300,20 @@ export class RobinApp extends LitElement {
 
   private handleStartNewEvent(e: Event): void {
     e.preventDefault();
-    const name = this.newEventName.trim() || `Club Night ${new Date().toLocaleDateString()}`;
-    const now = Date.now();
-    const prevEvent = this.appState.currentEvent;
-    const allKnown = this.allKnownPlayers;
-
-    const newEvent: RobinEvent = {
-      id: uid('evt'),
-      name,
-      createdAt: now,
-      tableCount: this.eventTables.length,
-      tables: [...this.eventTables],
-    };
-
     this.scoreDrafts = {};
     this.scoreErrors = {};
     this.lastSkippedPair = null;
-    this.commitState({
-      ...this.appState,
-      pastEvents: [...this.appState.pastEvents, prevEvent],
-      currentEvent: newEvent,
-      players: [],
-      knownPlayers: allKnown,
-      scaledClockMs: 0,
-    });
+    this.commitState(store.startNewEvent(this.appState, this.newEventName));
     this.showNewEventForm = false;
     this.newEventName = '';
   }
 
   private addTable(): void {
-    const current = this.eventTables;
-    const nextNum = current.length === 0 ? 1 : Math.max(...current) + 1;
-    const nextTables = [...current, nextNum];
-    this.commitState({
-      ...this.appState,
-      currentEvent: {
-        ...this.appState.currentEvent,
-        tables: nextTables,
-        tableCount: nextTables.length,
-      },
-    });
+    this.commitState(store.addTable(this.appState));
   }
 
   private removeTable(tableNumber: number): void {
-    const activeOnTable = this.activeMatches.find((m) => m.tableNumber === tableNumber);
-    if (activeOnTable) return;
-    const nextTables = this.eventTables.filter((t) => t !== tableNumber);
-    this.commitState({
-      ...this.appState,
-      currentEvent: {
-        ...this.appState.currentEvent,
-        tables: nextTables,
-        tableCount: nextTables.length,
-      },
-    });
+    this.commitState(store.removeTable(this.appState, tableNumber));
   }
 
   private pairKey(a: string, b: string): string {
@@ -528,36 +377,10 @@ export class RobinApp extends LitElement {
   // --- Match Lifecycle ---
 
   private startMatch(playerAId: string, playerBId: string, tableNumber?: number): void {
-    const targetTable = tableNumber ?? this.openTableNumbers[0];
-    if (!targetTable) return;
-    const pA = this.getPlayer(playerAId);
-    const pB = this.getPlayer(playerBId);
-    if (!pA || !pB) return;
-
-    const match: Match = {
-      id: uid('mat'),
-      eventId: this.appState.currentEvent.id,
-      tableNumber: targetTable,
-      playerAId,
-      playerBId,
-      scoreA: null,
-      scoreB: null,
-      ratingBeforeA: pA.rating,
-      ratingBeforeB: pB.rating,
-      ratingDeltaA: 0,
-      ratingDeltaB: 0,
-      scoreMultiplier: 1,
-      startedAt: Date.now(),
-      startedClockMs: this.appState.scaledClockMs,
-      completedAt: null,
-      status: 'in_progress',
-    };
-
+    const next = store.startMatch(this.appState, playerAId, playerBId, tableNumber);
+    if (next === this.appState) return;
     this.lastSkippedPair = null;
-    this.commitState({
-      ...this.appState,
-      matches: [...this.appState.matches, match],
-    });
+    this.commitState(next);
   }
 
   private clearMatchDraft(matchId: string): void {
@@ -574,13 +397,10 @@ export class RobinApp extends LitElement {
   }
 
   private cancelMatch(matchId: string): void {
-    const match = this.appState.matches.find((m) => m.id === matchId);
-    if (!match || match.status !== 'in_progress') return;
+    const next = store.cancelMatch(this.appState, matchId);
+    if (next === this.appState) return;
     this.clearMatchDraft(matchId);
-    this.commitState({
-      ...this.appState,
-      matches: this.appState.matches.filter((m) => m.id !== matchId),
-    });
+    this.commitState(next);
   }
 
   private setDraftScore(matchId: string, side: 'a' | 'b', value: string): void {
@@ -597,110 +417,37 @@ export class RobinApp extends LitElement {
   }
 
   private completeMatch(matchId: string): void {
-    const match = this.appState.matches.find((m) => m.id === matchId);
-    if (!match || match.status !== 'in_progress') return;
-
     const draft = this.scoreDrafts[matchId] ?? { a: '', b: '' };
     const scoreA = Number.parseInt(draft.a, 10);
     const scoreB = Number.parseInt(draft.b, 10);
 
-    const check = validateSetScore(scoreA, scoreB);
-    if (!check.valid) {
+    const result = store.completeMatch(this.appState, matchId, scoreA, scoreB);
+    if (result.error) {
       this.scoreErrors = {
         ...this.scoreErrors,
-        [matchId]: check.error ?? 'Invalid set score.',
+        [matchId]: result.error,
       };
       return;
     }
 
-    const pA = this.getPlayer(match.playerAId);
-    const pB = this.getPlayer(match.playerBId);
-    if (!pA || !pB) return;
+    this.clearMatchDraft(matchId);
+    this.commitState(result.state);
+  }
 
-    const elo = calculateSetElo(
-      pA.rating,
-      pB.rating,
-      scoreA,
-      scoreB,
-      this.appState.constraints.scoreImpactEnabled
-    );
-    const now = Date.now();
-    const aWon = scoreA > scoreB;
-
-    const updatedMatch: Match = {
-      ...match,
-      scoreA,
-      scoreB,
-      ratingBeforeA: pA.rating,
-      ratingBeforeB: pB.rating,
-      ratingDeltaA: elo.deltaA,
-      ratingDeltaB: elo.deltaB,
-      scoreMultiplier: elo.scoreMultiplier,
-      completedAt: now,
-      status: 'completed',
-    };
-
-    const updatedPlayers = this.appState.players.map((p) => {
-      if (p.id === pA.id) {
-        return {
-          ...p,
-          rating: p.rating + elo.deltaA,
-          gamesPlayed: p.gamesPlayed + 1,
-          wins: p.wins + (aWon ? 1 : 0),
-          losses: p.losses + (aWon ? 0 : 1),
-          pointsFor: p.pointsFor + scoreA,
-          pointsAgainst: p.pointsAgainst + scoreB,
-          lastPlayedAt: now,
-          lastPlayedClockMs: this.appState.scaledClockMs,
-        };
-      }
-      if (p.id === pB.id) {
-        return {
-          ...p,
-          rating: p.rating + elo.deltaB,
-          gamesPlayed: p.gamesPlayed + 1,
-          wins: p.wins + (aWon ? 0 : 1),
-          losses: p.losses + (aWon ? 1 : 0),
-          pointsFor: p.pointsFor + scoreB,
-          pointsAgainst: p.pointsAgainst + scoreA,
-          lastPlayedAt: now,
-          lastPlayedClockMs: this.appState.scaledClockMs,
-        };
-      }
-      return p;
-    });
-
-    const nextDrafts = { ...this.scoreDrafts };
-    delete nextDrafts[matchId];
-    this.scoreDrafts = nextDrafts;
-
-    this.commitState({
-      ...this.appState,
-      players: updatedPlayers,
-      matches: this.appState.matches.map((m) => (m.id === matchId ? updatedMatch : m)),
-    });
+  private undoMatch(matchId: string): void {
+    const next = store.undoMatch(this.appState, matchId);
+    if (next === this.appState) return;
+    this.commitState(next);
   }
 
   // --- Matchmaking Weights & Constraints ---
 
   private updateWeight(key: 'waitWeight' | 'eloWeight' | 'varietyWeight', value: number): void {
-    this.commitState({
-      ...this.appState,
-      weights: {
-        ...this.appState.weights,
-        [key]: value,
-      },
-    });
+    this.commitState(store.updateWeights(this.appState, { [key]: value }));
   }
 
   private updateConstraints(patch: Partial<MatchmakingConstraints>): void {
-    this.commitState({
-      ...this.appState,
-      constraints: {
-        ...this.appState.constraints,
-        ...patch,
-      },
-    });
+    this.commitState(store.updateConstraints(this.appState, patch));
   }
 
   // --- Google OAuth & Sheets Sync ---
@@ -799,38 +546,16 @@ export class RobinApp extends LitElement {
               New Event
             </button>
 
-            <button
-              class="btn btn-secondary"
-              title="Download progress as a JSON backup file"
-              @click=${this.handleSaveBackupFile}
-            >
-              Save File
-            </button>
-
-            <label class="btn btn-secondary file-btn" title="Restore progress from a JSON backup file">
-              Load File
-              <input
-                type="file"
-                accept=".json,application/json"
-                hidden
-                @change=${this.handleLoadBackupFile}
-              />
-            </label>
-
-            <button
-              class="btn btn-ghost"
-              title="Clear all players, matches, and events"
-              @click=${this.resetCleanState}
-            >
-              Reset State
-            </button>
-
-            <button
-              class="btn ${this.googleSignedIn ? 'btn-success' : 'btn-secondary'}"
-              @click=${() => (this.activeTab = 'admin')}
-            >
-              ${this.googleSignedIn ? '● Sheets Connected' : '○ Connect Sheets'}
-            </button>
+            ${SHOW_GOOGLE_SHEETS
+              ? html`
+                  <button
+                    class="btn ${this.googleSignedIn ? 'btn-success' : 'btn-secondary'}"
+                    @click=${() => (this.activeTab = 'admin')}
+                  >
+                    ${this.googleSignedIn ? '● Sheets Connected' : '○ Connect Sheets'}
+                  </button>
+                `
+              : nothing}
           </div>
         </header>
 
@@ -841,7 +566,7 @@ export class RobinApp extends LitElement {
             class="tab ${this.activeTab === 'tables' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'tables')}
           >
-            Tables & Matchmaker (${this.activeMatches.length}/${this.appState.currentEvent.tableCount})
+            Tables & Matchmaker (${this.activeMatches.length}/${this.eventTables.length})
           </button>
           <button
             class="tab ${this.activeTab === 'players' ? 'active' : ''}"
@@ -855,12 +580,16 @@ export class RobinApp extends LitElement {
           >
             Match History (${this.currentEventMatches.filter((m) => m.status === 'completed').length})
           </button>
-          <button
-            class="tab ${this.activeTab === 'admin' ? 'active' : ''}"
-            @click=${() => (this.activeTab = 'admin')}
-          >
-            Google Sheets Admin
-          </button>
+          ${SHOW_GOOGLE_SHEETS
+            ? html`
+                <button
+                  class="tab ${this.activeTab === 'admin' ? 'active' : ''}"
+                  @click=${() => (this.activeTab = 'admin')}
+                >
+                  Google Sheets Admin
+                </button>
+              `
+            : nothing}
         </nav>
 
         <main class="content">
@@ -870,6 +599,57 @@ export class RobinApp extends LitElement {
           ${this.activeTab === 'admin' ? this.renderAdminTab() : nothing}
         </main>
       </div>
+
+      <aside class="testing-dock" aria-label="Testing tools">
+        ${this.showTestingPanel
+          ? html`
+              <div class="card testing-panel">
+                <div class="testing-head">
+                  <strong class="small">Testing Tools</strong>
+                  <button
+                    class="btn-x"
+                    title="Close testing panel"
+                    aria-label="Close testing panel"
+                    @click=${() => (this.showTestingPanel = false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div class="testing-actions">
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    title="Add 6 sample players across a wide Elo range"
+                    @click=${this.loadSamplePlayers}
+                  >
+                    Load Sample Players
+                  </button>
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    title="Generate 12 random completed 11-point sets"
+                    @click=${this.loadFakeMatchHistory}
+                  >
+                    Load Fake History
+                  </button>
+                  <button
+                    class="btn btn-purple btn-sm"
+                    title="Clear all players, matches, and events"
+                    @click=${this.resetCleanState}
+                  >
+                    Reset State
+                  </button>
+                </div>
+              </div>
+            `
+          : html`
+              <button
+                class="btn btn-secondary btn-sm testing-toggle"
+                title="Open testing panel"
+                @click=${() => (this.showTestingPanel = true)}
+              >
+                Testing
+              </button>
+            `}
+      </aside>
     `;
   }
 
@@ -896,33 +676,24 @@ export class RobinApp extends LitElement {
   }
 
   private renderTablesTab() {
-    const diag = evaluateMatchups(
+    const openTables = this.openTableNumbers;
+    const { firstDiag: diag, viableMatches } = buildViableMatchQueue(
       this.appState.players,
       this.appState.matches,
       this.appState.currentEvent.id,
       this.appState.weights,
       this.appState.constraints,
-      this.appState.currentEvent.tableCount,
-      this.appState.scaledClockMs
+      this.eventTables.length,
+      this.appState.scaledClockMs,
+      this.lastSkippedPair
     );
-    const suggestions =
-      this.lastSkippedPair !== null
-        ? diag.suggestions.filter(
-            (s) => this.pairKey(s.playerAId, s.playerBId) !== this.lastSkippedPair
-          )
-        : diag.suggestions;
-    const openTables = this.openTableNumbers;
-    const autoPicks: MatchSuggestion[] = [];
-    const usedForTables = new Set<string>();
-    for (const s of suggestions) {
-      if (autoPicks.length >= openTables.length) break;
-      if (usedForTables.has(s.playerAId) || usedForTables.has(s.playerBId)) continue;
-      autoPicks.push(s);
-      usedForTables.add(s.playerAId);
-      usedForTables.add(s.playerBId);
-    }
+    const autoPicks = viableMatches.slice(0, openTables.length);
+    const queuedMatches = viableMatches.slice(openTables.length);
 
     const tableNumbers = this.eventTables;
+    const lastCompleted = store.getLastCompletedEventMatch(this.appState);
+    const lastA = lastCompleted ? this.getPlayer(lastCompleted.playerAId) : undefined;
+    const lastB = lastCompleted ? this.getPlayer(lastCompleted.playerBId) : undefined;
 
     return html`
       <section class="section">
@@ -938,15 +709,19 @@ export class RobinApp extends LitElement {
               </strong>
             </p>
           </div>
-          <div class="row-actions">
-            ${this.appState.players.length < 2
-              ? html`
-                  <button class="btn btn-secondary" @click=${this.loadSamplePlayers}>
-                    Load 6 Sample Players
-                  </button>
-                `
-              : nothing}
-          </div>
+          ${lastCompleted
+            ? html`
+                <button
+                  class="btn btn-secondary btn-sm"
+                  title="Undo last completed set and revert Elo"
+                  @click=${() => this.undoMatch(lastCompleted.id)}
+                >
+                  Undo Last (${lastA?.name ?? lastCompleted.playerAId}
+                  ${lastCompleted.scoreA}-${lastCompleted.scoreB}
+                  ${lastB?.name ?? lastCompleted.playerBId})
+                </button>
+              `
+            : nothing}
         </div>
 
         <div class="tables-grid">
@@ -974,7 +749,7 @@ export class RobinApp extends LitElement {
         <div class="card">
           <div class="section-header">
             <h3>Curated Matchmaking Queue</h3>
-            <span class="muted">${suggestions.length} legal pairs</span>
+            <span class="muted">${queuedMatches.length} up next</span>
           </div>
           <div class="pill-row" style="margin-bottom: 0.75rem;">
             ${diag.cooldownPlayerIds.length > 0
@@ -996,20 +771,24 @@ export class RobinApp extends LitElement {
             ${diag.blockedByMaxRepeats > 0
               ? html`<span class="pill">${diag.blockedByMaxRepeats} at max repeats</span>`
               : nothing}
+            ${diag.blockedByImmediateRematch > 0
+              ? html`<span class="pill">${diag.blockedByImmediateRematch} blocked as rematch</span>`
+              : nothing}
             ${diag.blockedByLockstep > 0
               ? html`<span class="pill">${diag.blockedByLockstep} held by lockstep</span>`
               : nothing}
           </div>
-          ${suggestions.length === 0
+          ${queuedMatches.length === 0
             ? html`
                 <p class="empty">
-                  No legal matchups available right now. Check player count, cooldowns, or
-                  constraints.
+                  ${autoPicks.length > 0
+                    ? 'All available legal matchups are already staged on open tables above.'
+                    : 'No legal matchups available right now. Check player count or constraints.'}
                 </p>
               `
             : html`
                 <div class="queue-list">
-                  ${suggestions.slice(0, 8).map((s) => this.renderSuggestionRow(s))}
+                  ${queuedMatches.map((s) => this.renderSuggestionRow(s))}
                 </div>
               `}
         </div>
@@ -1032,16 +811,24 @@ export class RobinApp extends LitElement {
 
           <div class="constraints-grid">
             <div class="form-field">
-              <label>Min Wait Cooldown (sec, 0 = off)</label>
+              <label>
+                Player Cooldown:
+                <span class="mono">
+                  ${this.appState.constraints.cooldownSeconds === 0
+                    ? 'Off'
+                    : formatWait(this.appState.constraints.cooldownSeconds)}
+                </span>
+              </label>
               <input
-                type="number"
+                type="range"
                 min="0"
-                max="1800"
-                step="15"
-                .value=${String(this.appState.constraints.minWaitSeconds)}
+                max="600"
+                step="30"
+                style="width: 100%; accent-color: var(--accent);"
+                .value=${String(this.appState.constraints.cooldownSeconds)}
                 @input=${(e: Event) =>
                   this.updateConstraints({
-                    minWaitSeconds: Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
+                    cooldownSeconds: Number((e.target as HTMLInputElement).value),
                   })}
               />
             </div>
@@ -1118,7 +905,7 @@ export class RobinApp extends LitElement {
             </div>
 
             <div class="form-field">
-              <label>Max Matchup Repeats / Event (0 = unlimited)</label>
+              <label>Max Meetings / Pair (0 = unlimited)</label>
               <input
                 type="number"
                 min="0"
@@ -1148,7 +935,24 @@ export class RobinApp extends LitElement {
                 <span>Lockstep repeats</span>
               </label>
               <span class="muted small">
-                Require all legal, non-time-blocked pairs to play once before any repeat.
+                Keep repeat counts within a maximum difference of 1 across legal pairs.
+              </span>
+            </div>
+
+            <div class="form-field" style="justify-content: center;">
+              <label class="checkbox-row">
+                <input
+                  type="checkbox"
+                  .checked=${this.appState.constraints.allowImmediateRematch}
+                  @change=${(e: Event) =>
+                    this.updateConstraints({
+                      allowImmediateRematch: (e.target as HTMLInputElement).checked,
+                    })}
+                />
+                <span>Allow immediate rematch</span>
+              </label>
+              <span class="muted small">
+                Allow players to play the same opponent back-to-back.
               </span>
             </div>
           </div>
@@ -1173,7 +977,7 @@ export class RobinApp extends LitElement {
 
           <div class="slider-group">
             <label>
-              <span>Set-Score-Aware Elo Balance</span>
+              <span>Elo Balance</span>
               <span class="mono">${Math.round(this.appState.weights.eloWeight * 100)}%</span>
             </label>
             <input
@@ -1362,11 +1166,9 @@ export class RobinApp extends LitElement {
           </div>
           <div class="pill-row">
             <span class="pill pill-yellow mono">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
-            ${recommended.lastScoreA || recommended.lastScoreB
+            ${recommended.lastPairScore
               ? html`
-                  <span class="pill pill-mint mono">
-                    Last: ${recommended.lastScoreA ?? '—'} / ${recommended.lastScoreB ?? '—'}
-                  </span>
+                  <span class="pill pill-mint mono">Last: ${recommended.lastPairScore}</span>
                 `
               : nothing}
           </div>
@@ -1402,6 +1204,9 @@ export class RobinApp extends LitElement {
     const pA = this.getPlayer(s.playerAId);
     const pB = this.getPlayer(s.playerBId);
     const nextTable = this.openTableNumbers[0];
+    const playersBusy =
+      store.isPlayerInActiveMatch(this.appState, s.playerAId) ||
+      store.isPlayerInActiveMatch(this.appState, s.playerBId);
 
     return html`
       <div class="queue-row">
@@ -1423,12 +1228,12 @@ export class RobinApp extends LitElement {
               : nothing}
             <span class="pill pill-lavender mono">Fit ${Math.round(s.totalScore * 100)}%</span>
             <span class="pill pill-yellow mono">Wait ${formatWait(s.avgWaitSeconds)}</span>
-            ${s.lastScoreA || s.lastScoreB
+            ${s.lastPairScore
               ? html`
                   <span class="pill ${s.isImmediateRematch ? 'pill-warn' : 'pill-mint'} mono">
                     ${s.isImmediateRematch
-                      ? `Rematch (${s.lastScoreA ?? '—'} / ${s.lastScoreB ?? '—'})`
-                      : `Last: ${s.lastScoreA ?? '—'} / ${s.lastScoreB ?? '—'}`}
+                      ? `Rematch (${s.lastPairScore})`
+                      : `Last: ${s.lastPairScore}`}
                   </span>
                 `
               : nothing}
@@ -1436,10 +1241,10 @@ export class RobinApp extends LitElement {
         </div>
         <button
           class="btn btn-secondary btn-sm"
-          ?disabled=${nextTable === undefined}
+          ?disabled=${nextTable === undefined || playersBusy}
           @click=${() => this.startMatch(s.playerAId, s.playerBId, nextTable)}
         >
-          ${nextTable !== undefined ? `Table ${nextTable}` : 'Full'}
+          ${playersBusy ? 'Playing' : nextTable !== undefined ? `Table ${nextTable}` : 'Full'}
         </button>
       </div>
     `;
@@ -1453,6 +1258,9 @@ export class RobinApp extends LitElement {
     }
 
     const sorted = [...this.appState.players].sort((a, b) => b.rating - a.rating);
+    const toggleable = sorted.filter((p) => !busyTableByPlayerId.has(p.id));
+    const allActive = toggleable.length > 0 && toggleable.every((p) => p.active);
+    const someActive = toggleable.some((p) => p.active) && !allActive;
     const currentIds = new Set(this.appState.players.map((p) => p.id));
     const availableSaved = this.allKnownPlayers
       .filter((p) => !currentIds.has(p.id))
@@ -1463,9 +1271,6 @@ export class RobinApp extends LitElement {
         <div class="card">
           <div class="section-header">
             <h3>Add Player (Anytime)</h3>
-            <button class="btn btn-secondary btn-sm" @click=${this.loadSamplePlayers}>
-              Load Sample Players
-            </button>
           </div>
           <form class="add-player-form" @submit=${this.handleAddPlayer}>
             <input
@@ -1628,7 +1433,17 @@ export class RobinApp extends LitElement {
                   <thead>
                     <tr>
                       <th>#</th>
-                      <th>Active</th>
+                      <th>
+                        <input
+                          type="checkbox"
+                          aria-label="Toggle all players active"
+                          title=${allActive ? 'Deselect all players' : 'Select all players'}
+                          .checked=${allActive}
+                          .indeterminate=${someActive}
+                          ?disabled=${toggleable.length === 0}
+                          @change=${() => this.toggleAllPlayersActive(!allActive)}
+                        />
+                      </th>
                       <th>Player</th>
                       <th>Rating</th>
                       <th>W - L</th>
@@ -1647,6 +1462,19 @@ export class RobinApp extends LitElement {
                         p.lastPlayedClockMs !== undefined
                           ? (p.lastPlayedClockMs ?? p.joinedClockMs ?? 0)
                           : (p.joinedClockMs ?? 0);
+                      const lastPlayedRef =
+                        p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
+                      const cooldownRemSec =
+                        !isPlaying &&
+                        p.active &&
+                        lastPlayedRef !== null &&
+                        this.appState.constraints.cooldownSeconds > 0
+                          ? Math.max(
+                              0,
+                              this.appState.constraints.cooldownSeconds -
+                                Math.max(0, (this.appState.scaledClockMs - lastPlayedRef) / 1000)
+                            )
+                          : 0;
                       const waitSec =
                         !isPlaying && p.active
                           ? Math.max(0, (this.appState.scaledClockMs - refClock) / 1000)
@@ -1672,19 +1500,25 @@ export class RobinApp extends LitElement {
                             <strong>${p.name}</strong>
                             <div class="muted small mono">${p.id}</div>
                           </td>
-                          <td class="mono">
+                          <td class="mono rating-col">
+                            <strong style="color: ${getEloColor(p.rating)}">
+                              ${p.rating}
+                            </strong>
                             ${this.previewingCollapse &&
                             this.eloCollapsePct > 0 &&
                             this.applyEloCollapse(p.rating, this.eloCollapsePct) !== p.rating
                               ? html`
-                                  <strong class="elo-collapse-flash">
+                                  <span class="muted">→</span>
+                                  <strong
+                                    class="elo-collapse-flash"
+                                    style="color: ${getEloColor(
+                                      this.applyEloCollapse(p.rating, this.eloCollapsePct)
+                                    )}"
+                                  >
                                     ${this.applyEloCollapse(p.rating, this.eloCollapsePct)}
                                   </strong>
                                 `
                               : html`
-                                  <strong style="color: ${getEloColor(p.rating)}">
-                                    ${p.rating}
-                                  </strong>
                                   <span
                                     class=${net > 0 ? 'delta-pos' : net < 0 ? 'delta-neg' : 'muted'}
                                   >
@@ -1701,7 +1535,9 @@ export class RobinApp extends LitElement {
                             ${isPlaying
                               ? html`<span class="badge badge-live mono">Table ${playingTable}</span>`
                               : p.active
-                                ? html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
+                                ? cooldownRemSec > 0
+                                  ? html`<span class="badge pill-warn mono">Cooldown ${formatWait(cooldownRemSec)}</span>`
+                                  : html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
                                 : html`<span class="badge badge-muted">Absent</span>`}
                           </td>
                           <td class="row-actions">
@@ -1728,11 +1564,48 @@ export class RobinApp extends LitElement {
     const completed = [...this.appState.matches]
       .filter((m) => m.status === 'completed')
       .sort((a, b) => (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt));
+    const lastCompleted = store.getLastCompletedEventMatch(this.appState);
 
     return html`
       <section class="section">
         <div class="card table-wrap">
-          <h3>Completed 11-Point Sets</h3>
+          <div class="section-header">
+            <h3>Completed 11-Point Sets</h3>
+            <div class="row-actions">
+              ${lastCompleted
+                ? html`
+                    <button
+                      class="btn btn-secondary btn-sm"
+                      title="Undo most recent completed set in this event"
+                      @click=${() => this.undoMatch(lastCompleted.id)}
+                    >
+                      Undo Last Match
+                    </button>
+                  `
+                : nothing}
+              <button
+                class="btn btn-secondary btn-sm"
+                title="Download progress as a JSON backup file"
+                @click=${this.handleSaveBackupFile}
+              >
+                Save File
+              </button>
+              <label
+                class="btn btn-secondary btn-sm file-btn"
+                title="Restore progress from a JSON backup file"
+              >
+                Load File
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  @change=${this.handleLoadBackupFile}
+                />
+              </label>
+            </div>
+          </div>
+          ${this.syncStatus ? html`<p class="status-ok" style="margin-bottom: 0.5rem;">${this.syncStatus}</p>` : nothing}
+          ${this.syncError ? html`<p class="error-text" style="margin-bottom: 0.5rem;">${this.syncError}</p>` : nothing}
           ${completed.length === 0
             ? html`<p class="empty">No completed sets recorded yet.</p>`
             : html`
@@ -1745,6 +1618,7 @@ export class RobinApp extends LitElement {
                       <th>Score</th>
                       <th>Score Mult</th>
                       <th>Elo Change</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1752,6 +1626,7 @@ export class RobinApp extends LitElement {
                       const pA = this.getPlayer(m.playerAId);
                       const pB = this.getPlayer(m.playerBId);
                       const aWon = (m.scoreA ?? 0) > (m.scoreB ?? 0);
+                      const canUndo = m.eventId === this.appState.currentEvent.id;
                       return html`
                         <tr>
                           <td class="mono muted">
@@ -1778,6 +1653,19 @@ export class RobinApp extends LitElement {
                             <span class=${m.ratingDeltaB >= 0 ? 'delta-pos' : 'delta-neg'}>
                               ${m.ratingDeltaB >= 0 ? `+${m.ratingDeltaB}` : m.ratingDeltaB}
                             </span>
+                          </td>
+                          <td>
+                            ${canUndo
+                              ? html`
+                                  <button
+                                    class="btn btn-ghost btn-sm"
+                                    title="Undo this match and recalculate Elo"
+                                    @click=${() => this.undoMatch(m.id)}
+                                  >
+                                    Undo
+                                  </button>
+                                `
+                              : html`<span class="muted small">Past event</span>`}
                           </td>
                         </tr>
                       `;
@@ -2470,6 +2358,17 @@ export class RobinApp extends LitElement {
       background: var(--accent-hover);
     }
 
+    .btn-purple {
+      background: var(--lavender);
+      color: #ffffff;
+      border-color: var(--lavender);
+    }
+
+    .btn-purple:hover:not(:disabled) {
+      background: var(--navy-hover);
+      border-color: var(--navy-hover);
+    }
+
     .btn-secondary {
       background: var(--bg-elevated);
       color: var(--navy);
@@ -2575,21 +2474,22 @@ export class RobinApp extends LitElement {
       font-weight: 600;
     }
 
+    .rating-col {
+      min-width: 136px;
+      white-space: nowrap;
+    }
+
     @keyframes collapseFlashOnce {
       0% {
-        color: #ff922b;
-      }
-      50% {
-        color: #d9480f;
+        opacity: 0.25;
       }
       100% {
-        color: #e8590c;
+        opacity: 1;
       }
     }
 
     .elo-collapse-flash {
-      color: #e8590c;
-      animation: collapseFlashOnce 0.45s ease-out 1;
+      animation: collapseFlashOnce 0.35s ease-out 1;
     }
 
     .muted {
@@ -2660,6 +2560,40 @@ export class RobinApp extends LitElement {
       padding: 0.08rem 0.3rem;
       border-radius: 2px;
       color: var(--navy);
+    }
+
+    .testing-dock {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      z-index: 50;
+    }
+
+    .testing-panel {
+      width: 210px;
+      padding: 0.7rem 0.8rem;
+      border-color: var(--border-strong);
+      box-shadow: 0 4px 14px rgba(43, 52, 64, 0.12);
+    }
+
+    .testing-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.55rem;
+      padding-bottom: 0.4rem;
+      border-bottom: 1px dashed var(--border);
+      color: var(--navy);
+    }
+
+    .testing-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .testing-toggle {
+      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.1);
     }
   `;
 }

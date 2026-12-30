@@ -48,7 +48,6 @@ export function parsePlayersCsv(raw: string): CsvPlayerEntry[] {
     .filter(Boolean);
   if (lines.length === 0) return [];
 
-  // Auto-detect delimiter from first line
   const firstLine = lines[0];
   const delimiter =
     firstLine.includes('\t') && !firstLine.includes(',')
@@ -173,6 +172,7 @@ export function createInitialState(): AppState {
     },
     pastEvents: [],
     players: [],
+    knownPlayers: [],
     matches: [],
     weights: { ...DEFAULT_WEIGHTS },
     constraints: { ...DEFAULT_CONSTRAINTS },
@@ -192,7 +192,7 @@ export function loadLocalState(): AppState {
       players: Array.isArray(parsed.players) ? parsed.players : [],
       knownPlayers: Array.isArray(parsed.knownPlayers) ? parsed.knownPlayers : [],
       matches: Array.isArray(parsed.matches) ? parsed.matches : [],
-      weights: parsed.weights ?? { ...DEFAULT_WEIGHTS },
+      weights: { ...DEFAULT_WEIGHTS, ...(parsed.weights ?? {}) },
       constraints: { ...DEFAULT_CONSTRAINTS, ...(parsed.constraints ?? {}) },
       scaledClockMs: typeof parsed.scaledClockMs === 'number' ? parsed.scaledClockMs : 0,
     };

@@ -60,6 +60,7 @@ export interface MatchmakingDiagnostics {
   lockstepFloor: number | null;
   blockedByEloGap: number;
   blockedByMaxRepeats: number;
+  blockedByImmediateRematch: number;
   blockedByLockstep: number;
 }
 
@@ -92,7 +93,6 @@ export function evaluateMatchups(
     tableCount
   );
 
-  // Separate players on min-wait cooldown (time-blocked) from eligible players
   const cooldownPlayerIds: string[] = [];
   const eligible: Player[] = [];
   const actualWaitById = new Map<string, number>();
@@ -104,9 +104,9 @@ export function evaluateMatchups(
       p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
     const joinedRef = p.joinedClockMs !== undefined ? p.joinedClockMs : p.joinedAt;
 
-    if (lastPlayedRef !== null && constraints.minWaitSeconds > 0) {
+    if (lastPlayedRef !== null && constraints.cooldownSeconds > 0) {
       const sinceLastSec = Math.max(0, (now - lastPlayedRef) / 1000);
-      if (sinceLastSec < constraints.minWaitSeconds) {
+      if (sinceLastSec < constraints.cooldownSeconds) {
         cooldownPlayerIds.push(p.id);
         continue;
       }
@@ -115,7 +115,6 @@ export function evaluateMatchups(
       const refTime = lastPlayedRef ?? joinedRef;
       actualWaitById.set(p.id, Math.max(0, (now - refTime) / 1000));
     }
-
     eligible.push(p);
   }
 
@@ -137,14 +136,15 @@ export function evaluateMatchups(
       lockstepFloor: null,
       blockedByEloGap: 0,
       blockedByMaxRepeats: 0,
+      blockedByImmediateRematch: 0,
       blockedByLockstep: 0,
     };
   }
 
-  // Count prior meetings in this event & track each player's most recent opponent and score
+  // Count prior meetings in this event & track each pair's most recent head-to-head score
   const pairCounts = new Map<string, number>();
   const lastOpponent = new Map<string, string>();
-  const lastScoreByPlayer = new Map<string, string>();
+  const lastPairResult = new Map<string, { playerAId: string; scoreA: number; scoreB: number }>();
 
   const completedSorted = eventMatches
     .filter((m) => m.status === 'completed')
@@ -156,8 +156,11 @@ export function evaluateMatchups(
     lastOpponent.set(m.playerAId, m.playerBId);
     lastOpponent.set(m.playerBId, m.playerAId);
     if (m.scoreA !== null && m.scoreB !== null) {
-      lastScoreByPlayer.set(m.playerAId, `${m.scoreA}-${m.scoreB}`);
-      lastScoreByPlayer.set(m.playerBId, `${m.scoreB}-${m.scoreA}`);
+      lastPairResult.set(key, {
+        playerAId: m.playerAId,
+        scoreA: m.scoreA,
+        scoreB: m.scoreB,
+      });
     }
   }
 
@@ -180,6 +183,7 @@ export function evaluateMatchups(
 
   let blockedByEloGap = 0;
   let blockedByMaxRepeats = 0;
+  let blockedByImmediateRematch = 0;
 
   interface LegalPair {
     suggestion: MatchSuggestion;
@@ -220,6 +224,11 @@ export function evaluateMatchups(
       const isImmediateRematch =
         lastOpponent.get(a.id) === b.id || lastOpponent.get(b.id) === a.id;
 
+      if (!constraints.allowImmediateRematch && isImmediateRematch) {
+        blockedByImmediateRematch++;
+        continue;
+      }
+
       let varietyScore = 1 / (1 + priorMeetings * 1.75);
       if (isImmediateRematch) {
         varietyScore *= 0.25;
@@ -227,6 +236,13 @@ export function evaluateMatchups(
 
       const totalScore = wWait * waitScore + wElo * eloScore + wVariety * varietyScore;
       const overdueCount = (overdueSet.has(a.id) ? 1 : 0) + (overdueSet.has(b.id) ? 1 : 0);
+
+      const lastH2H = lastPairResult.get(key);
+      const lastPairScore = lastH2H
+        ? lastH2H.playerAId === a.id
+          ? `${lastH2H.scoreA}-${lastH2H.scoreB}`
+          : `${lastH2H.scoreB}-${lastH2H.scoreA}`
+        : undefined;
 
       legalPairs.push({
         overdueCount,
@@ -242,21 +258,20 @@ export function evaluateMatchups(
           avgWaitSeconds: Math.round(((actualWaitById.get(a.id) ?? 0) + (actualWaitById.get(b.id) ?? 0)) / 2),
           isImmediateRematch,
           hasOverduePlayer: overdueCount > 0,
-          lastScoreA: lastScoreByPlayer.get(a.id),
-          lastScoreB: lastScoreByPlayer.get(b.id),
+          lastPairScore,
         },
       });
     }
   }
 
-  // Apply lockstep repeats constraint: only allow pairs at the minimum priorMeetings across legal pairs
+  // Apply lockstep repeats constraint: allow pairs within +1 of the minimum priorMeetings across legal pairs
   let lockstepFloor: number | null = null;
   let blockedByLockstep = 0;
   let filtered = legalPairs;
 
   if (constraints.lockstepRepeats && legalPairs.length > 0) {
     lockstepFloor = Math.min(...legalPairs.map((p) => p.suggestion.priorMeetings));
-    filtered = legalPairs.filter((p) => p.suggestion.priorMeetings === lockstepFloor);
+    filtered = legalPairs.filter((p) => p.suggestion.priorMeetings <= lockstepFloor! + 1);
     blockedByLockstep = legalPairs.length - filtered.length;
   }
 
@@ -274,6 +289,7 @@ export function evaluateMatchups(
     lockstepFloor,
     blockedByEloGap,
     blockedByMaxRepeats,
+    blockedByImmediateRematch,
     blockedByLockstep,
   };
 }
@@ -289,6 +305,87 @@ export function rankCandidateMatchups(
 ): MatchSuggestion[] {
   return evaluateMatchups(players, matches, eventId, weights, constraints, tableCount, now)
     .suggestions;
+}
+
+export interface ViableQueueResult {
+  firstDiag: MatchmakingDiagnostics;
+  /** Non-overlapping currently viable matchups (only free, non-cooldown players; no future-wave projection) */
+  viableMatches: MatchSuggestion[];
+}
+
+/**
+ * Builds the non-overlapping queue of currently viable matchups from available,
+ * non-cooldown players right now (no future-wave simulation/projection).
+ *
+ * Each step treats earlier picked matches as started (`in_progress`), so starting
+ * the first open table leaves every remaining table and queued match identical.
+ */
+export function buildViableMatchQueue(
+  players: Player[],
+  matches: Match[],
+  eventId: string,
+  weights: MatchmakingWeights,
+  constraints: MatchmakingConstraints = DEFAULT_CONSTRAINTS,
+  tableCount = 2,
+  now: number = Date.now(),
+  skipPairKey: string | null = null
+): ViableQueueResult {
+  const simMatches: Match[] = [...matches];
+  const viableMatches: MatchSuggestion[] = [];
+  let firstDiag: MatchmakingDiagnostics | null = null;
+  let step = 0;
+
+  while (true) {
+    const diag = evaluateMatchups(
+      players,
+      simMatches,
+      eventId,
+      weights,
+      constraints,
+      tableCount,
+      now
+    );
+    if (firstDiag === null) {
+      firstDiag = diag;
+    }
+
+    const candidates =
+      step === 0 && skipPairKey !== null
+        ? diag.suggestions.filter((s) => pairKey(s.playerAId, s.playerBId) !== skipPairKey)
+        : diag.suggestions;
+
+    if (candidates.length === 0) break;
+
+    const pick = candidates[0];
+    viableMatches.push(pick);
+
+    simMatches.push({
+      id: `__viable_${step}`,
+      eventId,
+      tableNumber: 0,
+      playerAId: pick.playerAId,
+      playerBId: pick.playerBId,
+      scoreA: null,
+      scoreB: null,
+      ratingBeforeA: 0,
+      ratingBeforeB: 0,
+      ratingDeltaA: 0,
+      ratingDeltaB: 0,
+      scoreMultiplier: 1,
+      startedAt: now,
+      startedClockMs: now,
+      completedAt: null,
+      status: 'in_progress',
+    });
+    step++;
+  }
+
+  return {
+    firstDiag:
+      firstDiag ??
+      evaluateMatchups(players, matches, eventId, weights, constraints, tableCount, now),
+    viableMatches,
+  };
 }
 
 /**
