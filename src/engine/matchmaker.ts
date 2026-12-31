@@ -53,6 +53,7 @@ export interface MatchmakingDiagnostics {
   /** Actual wait seconds per eligible player ID (used to break ties among overdue players) */
   waitSecondsByPlayerId: Record<string, number>;
   blockedByImmediateRematch: number;
+  blockedRematchPairs: Array<[string, string]>;
 }
 
 /**
@@ -126,6 +127,7 @@ export function evaluateMatchups(
       overduePlayerIds: [...overdueSet],
       waitSecondsByPlayerId: Object.fromEntries(actualWaitById),
       blockedByImmediateRematch: 0,
+      blockedRematchPairs: [],
     };
   }
 
@@ -173,6 +175,7 @@ export function evaluateMatchups(
   const eloSigma = 160;
 
   let blockedByImmediateRematch = 0;
+  const blockedRematchPairs: Array<[string, string]> = [];
 
   interface LegalPair {
     suggestion: MatchSuggestion;
@@ -205,6 +208,7 @@ export function evaluateMatchups(
 
       if (!constraints.allowImmediateRematch && isImmediateRematch) {
         blockedByImmediateRematch++;
+        blockedRematchPairs.push([a.id, b.id]);
         continue;
       }
 
@@ -273,6 +277,7 @@ export function evaluateMatchups(
     overduePlayerIds: [...overdueSet],
     waitSecondsByPlayerId: Object.fromEntries(actualWaitById),
     blockedByImmediateRematch,
+    blockedRematchPairs,
   };
 }
 

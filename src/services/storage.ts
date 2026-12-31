@@ -1,4 +1,4 @@
-import { DEFAULT_CONSTRAINTS, DEFAULT_RATING, DEFAULT_WEIGHTS } from '../types.ts';
+import { DEFAULT_CONSTRAINTS, DEFAULT_WEIGHTS } from '../types.ts';
 import type { AppState, Player } from '../types.ts';
 
 /**
@@ -26,122 +26,6 @@ export function generatePlayerSlugId(name: string, existingIds: Iterable<string>
     n++;
   }
   return `${base}-${n}`;
-}
-
-export interface CsvPlayerEntry {
-  name: string;
-  rating: number;
-}
-
-/**
- * Parses CSV/TSV text into player entries.
- * Supports:
- * - Header-aware parsing (e.g. `Name, Elo`, `First, Last, Rating`, `ID, Player, Elo, ...`)
- * - Headerless `Name, Elo`, `FirstName, LastName, Elo`, or `Name` alone (defaults to 1500)
- * - Comma, tab, or semicolon delimiters and UTF-8 BOM
- */
-export function parsePlayersCsv(raw: string): CsvPlayerEntry[] {
-  const cleaned = raw.replace(/^\uFEFF/, '');
-  const lines = cleaned
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
-
-  const firstLine = lines[0];
-  const delimiter =
-    firstLine.includes('\t') && !firstLine.includes(',')
-      ? '\t'
-      : firstLine.includes(';') && !firstLine.includes(',')
-        ? ';'
-        : ',';
-
-  const splitRow = (line: string): string[] => {
-    const cells: string[] = [];
-    let cur = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-      } else if (ch === delimiter && !inQuotes) {
-        cells.push(cur.trim());
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    cells.push(cur.trim());
-    return cells;
-  };
-
-  const firstCols = splitRow(lines[0]);
-  const lowerCols = firstCols.map((c) => c.toLowerCase());
-  const isHeader = lowerCols.some((c) =>
-    /\b(name|player|first|last|elo|rating|rank)\b/.test(c)
-  );
-
-  let nameIdx = -1;
-  let firstIdx = -1;
-  let lastIdx = -1;
-  let eloIdx = -1;
-
-  if (isHeader) {
-    for (let i = 0; i < lowerCols.length; i++) {
-      const h = lowerCols[i];
-      if (firstIdx === -1 && /first/.test(h)) firstIdx = i;
-      else if (lastIdx === -1 && /last/.test(h)) lastIdx = i;
-      else if (nameIdx === -1 && /(name|player)/.test(h)) nameIdx = i;
-      else if (eloIdx === -1 && /(elo|rating|score)/.test(h)) eloIdx = i;
-    }
-  }
-
-  const startIdx = isHeader ? 1 : 0;
-  const results: CsvPlayerEntry[] = [];
-
-  for (let idx = startIdx; idx < lines.length; idx++) {
-    const cols = splitRow(lines[idx]);
-    if (cols.length === 0) continue;
-
-    let name = '';
-    let rating = DEFAULT_RATING;
-
-    if (isHeader && (nameIdx !== -1 || firstIdx !== -1 || lastIdx !== -1)) {
-      if (firstIdx !== -1 || lastIdx !== -1) {
-        name = `${cols[firstIdx] ?? ''} ${cols[lastIdx] ?? ''}`.trim();
-      } else if (nameIdx !== -1) {
-        name = (cols[nameIdx] ?? '').trim();
-      }
-      if (eloIdx !== -1 && cols[eloIdx] !== undefined && cols[eloIdx] !== '') {
-        const n = Number(cols[eloIdx]);
-        if (Number.isFinite(n) && n > 0) rating = Math.round(n);
-      }
-    } else {
-      if (!cols[0]) continue;
-      if (cols.length >= 3 && Number.isFinite(Number(cols[2])) && cols[2] !== '') {
-        name = `${cols[0]} ${cols[1]}`.trim();
-        rating = Math.round(Number(cols[2]));
-      } else if (cols.length >= 2) {
-        const maybeNum = Number(cols[1]);
-        if (Number.isFinite(maybeNum) && cols[1] !== '') {
-          name = cols[0];
-          rating = Math.round(maybeNum);
-        } else {
-          name = `${cols[0]} ${cols[1]}`.trim();
-        }
-      } else {
-        name = cols[0];
-      }
-    }
-
-    if (name) {
-      results.push({
-        name,
-        rating: rating > 0 ? rating : DEFAULT_RATING,
-      });
-    }
-  }
-  return results;
 }
 
 export function mergeKnownPlayers(existing: Player[] | undefined, current: Player[]): Player[] {
@@ -207,6 +91,76 @@ export function saveLocalState(state: AppState): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function exportMatchesToCsv(state: AppState): string {
+  const eventNameById = new Map<string, string>();
+  eventNameById.set(state.currentEvent.id, state.currentEvent.name);
+  for (const evt of state.pastEvents) {
+    eventNameById.set(evt.id, evt.name);
+  }
+
+  const playerNameById = new Map<string, string>();
+  for (const p of mergeKnownPlayers(state.knownPlayers, state.players)) {
+    playerNameById.set(p.id, p.name);
+  }
+
+  const header = [
+    'Event',
+    'Completed At',
+    'Table',
+    'Player A',
+    'Player A ID',
+    'Player B',
+    'Player B ID',
+    'Score A',
+    'Score B',
+    'Winner',
+    'Rating Before A',
+    'Rating Delta A',
+    'Rating Before B',
+    'Rating Delta B',
+    'Score Multiplier',
+  ];
+
+  const completed = [...state.matches]
+    .filter((m) => m.status === 'completed')
+    .sort((a, b) => (a.completedAt ?? a.startedAt) - (b.completedAt ?? b.startedAt));
+
+  const rows = completed.map((m) => {
+    const nameA = playerNameById.get(m.playerAId) ?? m.playerAId;
+    const nameB = playerNameById.get(m.playerBId) ?? m.playerBId;
+    const winner = (m.scoreA ?? 0) > (m.scoreB ?? 0) ? nameA : nameB;
+    return [
+      eventNameById.get(m.eventId) ?? m.eventId,
+      new Date(m.completedAt ?? m.startedAt).toISOString(),
+      m.tableNumber,
+      nameA,
+      m.playerAId,
+      nameB,
+      m.playerBId,
+      m.scoreA ?? '',
+      m.scoreB ?? '',
+      winner,
+      m.ratingBeforeA,
+      m.ratingDeltaA,
+      m.ratingBeforeB,
+      m.ratingDeltaB,
+      m.scoreMultiplier.toFixed(2),
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+
+  return [header.map(escapeCsvCell).join(','), ...rows].join('\r\n');
 }
 
 export function exportStateToJson(state: AppState): string {

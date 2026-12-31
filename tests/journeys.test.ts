@@ -10,19 +10,18 @@ import {
 } from '../src/services/storage.ts';
 
 describe('Critical User Journeys', () => {
-  it('Journey 1: Onboarding players (manual + CSV), slug IDs, matchmaking, and 11-point set completion', () => {
+  it('Journey 1: Onboarding players, slug IDs, matchmaking, and 11-point set completion', () => {
     let state = createInitialState();
 
     // Event clock does not advance before the first match starts
     state = store.tickEventClock(state, 60_000);
     assert.equal(state.scaledClockMs, 0);
 
-    // Add players manually and via CSV (with duplicate name & punctuation)
+    // Add players (with duplicate name, punctuation, and default rating)
     state = store.addPlayer(state, 'Alex Chen', 1500);
-    state = store.addPlayersFromCsv(
-      state,
-      'Name,Elo\nAlex Chen,1500\nMary-Jane O\'Brien!,1520\nSam Rivera\n'
-    );
+    state = store.addPlayer(state, 'Alex Chen', 1500);
+    state = store.addPlayer(state, "Mary-Jane O'Brien!", 1520);
+    state = store.addPlayer(state, 'Sam Rivera');
 
     assert.equal(state.players.length, 4);
     assert.deepEqual(
@@ -208,31 +207,45 @@ describe('Critical User Journeys', () => {
     );
   });
 
-  it('Journey 5: New event, saved pool carry-over with Elo collapse rounding toward 1500, and backup round-trip', () => {
+  it('Journey 5: New event carries over players, clears matches/tables, supports Elo folding toward 1500, and backup round-trip', () => {
     let state = createInitialState();
     state = store.addPlayer(state, 'High Player', 1503);
     state = store.addPlayer(state, 'Low Player', 1497);
+    state = store.startMatch(state, 'player-high-1', 'player-low-1', 1, 1000);
+    const mId = store.getActiveMatches(state)[0].id;
+    state = store.completeMatch(state, mId, 11, 7, 2000).state;
+    assert.equal(state.matches.length, 1);
 
-    // Start new event: clears current pool, preserves knownPlayers, resets clock
+    const highRatingBefore = state.players.find((p) => p.name === 'High Player')!.rating;
+    const lowRatingBefore = state.players.find((p) => p.name === 'Low Player')!.rating;
+
+    // Start new event: carries over players with ratings, resets per-event stats, clears matches & clock
     state = store.startNewEvent(state, 'Week 2');
     assert.equal(state.currentEvent.name, 'Week 2');
-    assert.equal(state.players.length, 0);
-    assert.equal(store.getAllKnownPlayers(state).length, 2);
+    assert.equal(state.players.length, 2);
+    assert.equal(state.matches.length, 0);
+    assert.equal(store.getActiveMatches(state).length, 0);
     assert.equal(state.scaledClockMs, 0);
+    assert.equal(state.players.find((p) => p.name === 'High Player')!.rating, highRatingBefore);
+    assert.equal(state.players.find((p) => p.name === 'High Player')!.gamesPlayed, 0);
+    assert.equal(state.players.find((p) => p.name === 'Low Player')!.rating, lowRatingBefore);
 
-    // Add all saved players with 50% Elo collapse rounding toward 1500
-    // 1503 -> 1500 + trunc(3 * 0.5) = 1501
-    // 1497 -> 1500 + trunc(-3 * 0.5) = 1499
-    state = store.addAllSavedPlayers(state, 50);
-    assert.equal(state.players.find((p) => p.name === 'High Player')!.rating, 1501);
-    assert.equal(state.players.find((p) => p.name === 'Low Player')!.rating, 1499);
+    // Fold Elo toward 1500 by 50% (always rounding toward 1500)
+    // Test exact rounding edge case: 1503 -> 1501, 1497 -> 1499
+    assert.equal(store.applyEloCollapse(1503, 50), 1501);
+    assert.equal(store.applyEloCollapse(1497, 50), 1499);
+    state = store.collapseCurrentPoolElo(state, 50);
+    assert.equal(
+      state.players.find((p) => p.name === 'High Player')!.rating,
+      store.applyEloCollapse(highRatingBefore, 50)
+    );
 
     // JSON backup export & restore round-trip
     const json = exportStateToJson(state);
     const restored = parseImportedState(json);
     assert.equal(restored.currentEvent.name, 'Week 2');
     assert.equal(restored.players.length, 2);
-    assert.equal(restored.players[0].rating, 1501);
+    assert.equal(restored.players[0].rating, state.players[0].rating);
   });
 
   it('Journey 6: Unlimited repeats are allowed when allowImmediateRematch is enabled', () => {

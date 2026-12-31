@@ -2,7 +2,6 @@ import { calculateSetElo, validateSetScore } from './elo.ts';
 import {
   generatePlayerSlugId,
   mergeKnownPlayers,
-  parsePlayersCsv,
 } from '../services/storage.ts';
 import { DEFAULT_RATING } from '../types.ts';
 import type {
@@ -113,44 +112,6 @@ export function addPlayer(
   };
 
   const nextPlayers = [...state.players, player];
-  return {
-    ...state,
-    players: nextPlayers,
-    knownPlayers: mergeKnownPlayers(state.knownPlayers, nextPlayers),
-  };
-}
-
-export function addPlayersFromCsv(
-  state: AppState,
-  csvText: string,
-  now: number = Date.now()
-): AppState {
-  const entries = parsePlayersCsv(csvText);
-  if (entries.length === 0) return state;
-
-  const usedIds = new Set(getAllKnownPlayers(state).map((p) => p.id));
-  const toAdd: Player[] = entries.map((entry) => {
-    const id = generatePlayerSlugId(entry.name, usedIds);
-    usedIds.add(id);
-    return {
-      id,
-      name: entry.name,
-      rating: entry.rating,
-      startingRating: entry.rating,
-      active: true,
-      gamesPlayed: 0,
-      wins: 0,
-      losses: 0,
-      pointsFor: 0,
-      pointsAgainst: 0,
-      lastPlayedAt: null,
-      joinedAt: now,
-      lastPlayedClockMs: null,
-      joinedClockMs: state.scaledClockMs,
-    };
-  });
-
-  const nextPlayers = [...state.players, ...toAdd];
   return {
     ...state,
     players: nextPlayers,
@@ -317,12 +278,27 @@ export function startNewEvent(
     tables: [...tables],
   };
 
+  const carriedPlayers: Player[] = state.players.map((p) => ({
+    ...p,
+    startingRating: p.rating,
+    gamesPlayed: 0,
+    wins: 0,
+    losses: 0,
+    pointsFor: 0,
+    pointsAgainst: 0,
+    lastPlayedAt: null,
+    joinedAt: now,
+    lastPlayedClockMs: null,
+    joinedClockMs: 0,
+  }));
+
   return {
     ...state,
     pastEvents: [...state.pastEvents, prevEvent],
     currentEvent: newEvent,
-    players: [],
-    knownPlayers: getAllKnownPlayers(state),
+    players: carriedPlayers,
+    knownPlayers: mergeKnownPlayers(state.knownPlayers, carriedPlayers),
+    matches: [],
     scaledClockMs: 0,
   };
 }

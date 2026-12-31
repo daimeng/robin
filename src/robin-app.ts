@@ -6,15 +6,13 @@ import * as store from './engine/store.ts';
 import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts';
 import {
   createInitialState,
-  exportStateToJson,
+  exportMatchesToCsv,
   loadLocalState,
   loadSheetsConfig,
-  parseImportedState,
-  parsePlayersCsv,
   saveLocalState,
   saveSheetsConfig,
 } from './services/storage.ts';
-import type { CsvPlayerEntry, SheetsConfig } from './services/storage.ts';
+import type { SheetsConfig } from './services/storage.ts';
 import { DEFAULT_CONSTRAINTS, DEFAULT_RATING, DEFAULT_WEIGHTS } from './types.ts';
 import type {
   AppState,
@@ -27,6 +25,13 @@ import type {
 type ActiveTab = 'tables' | 'players' | 'history' | 'admin';
 
 const SHOW_GOOGLE_SHEETS = false;
+
+const SHOW_TESTING_PANEL =
+  import.meta.env.DEV ||
+  (typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === '::1'));
 
 function formatWait(seconds: number): string {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s`;
@@ -42,26 +47,33 @@ export class RobinApp extends LitElement {
   @state() private activeTab: ActiveTab = 'tables';
 
   // Score input drafts keyed by matchId
-  @state() private scoreDrafts: Record<string, { a: string; b: string }> = {};
+  @state() private scoreDrafts: Record<string, { a: string; b: string; autoSide?: 'a' | 'b' }> = {};
   @state() private scoreErrors: Record<string, string> = {};
   @state() private lastSkippedPair: string | null = null;
+  @state() private confirmingUndoKey: string | null = null;
+  private confirmUndoTimer?: number;
 
-  // Add player form
+  // Add player form (collapsible section)
+  @state() private showAddPlayer = false;
   @state() private newPlayerName = '';
   @state() private newPlayerRating = String(DEFAULT_RATING);
 
   // New event modal/inline form
   @state() private showNewEventForm = false;
   @state() private newEventName = '';
+  @state() private newEventInputFocused = false;
 
-  // Players tab carry-over collapse & CSV import (works anytime, including mid-event)
+  // Players tab carry-over collapse
   @state() private eloCollapsePct = 50;
   @state() private previewingCollapse = false;
-  @state() private csvImportText = '';
-  @state() private csvImportEntries: CsvPlayerEntry[] = [];
 
-  // Floating testing panel (outside main page body; open by default)
-  @state() private showTestingPanel = true;
+  // Floating testing panel (collapsed on mobile so it doesn't block content; open on desktop)
+  @state() private showTestingPanel: boolean =
+    typeof window === 'undefined' ? true : window.innerWidth >= 768;
+
+  // Collapsible constraints card (collapsed on mobile, open on desktop)
+  @state() private showConstraints: boolean =
+    typeof window === 'undefined' ? true : window.innerWidth >= 768;
 
   // Google Sheets sync status
   @state() private googleSignedIn = false;
@@ -93,6 +105,9 @@ export class RobinApp extends LitElement {
     super.disconnectedCallback();
     if (this.tickTimer !== undefined) {
       window.clearInterval(this.tickTimer);
+    }
+    if (this.confirmUndoTimer !== undefined) {
+      window.clearTimeout(this.confirmUndoTimer);
     }
   }
 
@@ -260,28 +275,6 @@ export class RobinApp extends LitElement {
     return store.applyEloCollapse(rating, collapsePct);
   }
 
-  private handleCsvImportInput(raw: string): void {
-    this.csvImportText = raw;
-    this.csvImportEntries = parsePlayersCsv(raw);
-  }
-
-  private async handleCsvImportFile(e: Event): Promise<void> {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-    const text = await file.text();
-    this.handleCsvImportInput(text);
-  }
-
-  private addCsvPlayersToCurrentEvent(): void {
-    const next = store.addPlayersFromCsv(this.appState, this.csvImportText);
-    if (next === this.appState) return;
-    this.commitState(next);
-    this.csvImportText = '';
-    this.csvImportEntries = [];
-  }
-
   private addKnownPlayerToCurrentEvent(knownPlayer: Player): void {
     this.commitState(store.addKnownPlayer(this.appState, knownPlayer, this.eloCollapsePct));
   }
@@ -296,6 +289,9 @@ export class RobinApp extends LitElement {
 
   private openNewEventForm(): void {
     this.showNewEventForm = !this.showNewEventForm;
+    if (!this.showNewEventForm) {
+      this.newEventInputFocused = false;
+    }
   }
 
   private handleStartNewEvent(e: Event): void {
@@ -339,39 +335,16 @@ export class RobinApp extends LitElement {
     this.commitState(createInitialState());
   }
 
-  private handleSaveBackupFile(): void {
-    const json = exportStateToJson(this.appState);
-    const blob = new Blob([json], { type: 'application/json' });
+  private handleExportMatchesCsv(): void {
+    const csv = exportMatchesToCsv(this.appState);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const dateTag = new Date().toISOString().slice(0, 10);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `speedy-robin-${dateTag}.json`;
+    a.download = `speedy-robin-matches-${dateTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    this.syncError = '';
-    this.syncStatus = `Saved backup file (speedy-robin-${dateTag}.json).`;
-  }
-
-  private async handleLoadBackupFile(e: Event): Promise<void> {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-
-    try {
-      const text = await file.text();
-      const restored = parseImportedState(text);
-      this.scoreDrafts = {};
-      this.scoreErrors = {};
-      this.lastSkippedPair = null;
-      this.commitState(restored);
-      this.syncError = '';
-      this.syncStatus = `Restored ${restored.players.length} players and ${restored.matches.length} matches from "${file.name}".`;
-    } catch (err) {
-      this.syncError = err instanceof Error ? err.message : 'Failed to read backup file.';
-      this.syncStatus = '';
-    }
   }
 
   // --- Match Lifecycle ---
@@ -405,9 +378,32 @@ export class RobinApp extends LitElement {
 
   private setDraftScore(matchId: string, side: 'a' | 'b', value: string): void {
     const prev = this.scoreDrafts[matchId] ?? { a: '', b: '' };
+    const other: 'a' | 'b' = side === 'a' ? 'b' : 'a';
+    const next: { a: string; b: string; autoSide?: 'a' | 'b' } = {
+      ...prev,
+      [side]: value,
+    };
+
+    const canAutoFillOther = prev[other] === '' || prev.autoSide === other;
+    if (canAutoFillOther) {
+      const trimmed = value.trim();
+      if (trimmed === '') {
+        next[other] = '';
+        next.autoSide = undefined;
+      } else {
+        const num = Number.parseInt(trimmed, 10);
+        if (Number.isInteger(num) && num >= 0) {
+          next[other] = String(num >= 10 ? num + 2 : 11);
+          next.autoSide = other;
+        }
+      }
+    } else if (prev.autoSide === side) {
+      next.autoSide = undefined;
+    }
+
     this.scoreDrafts = {
       ...this.scoreDrafts,
-      [matchId]: { ...prev, [side]: value },
+      [matchId]: next,
     };
     if (this.scoreErrors[matchId]) {
       const nextErr = { ...this.scoreErrors };
@@ -434,7 +430,25 @@ export class RobinApp extends LitElement {
     this.commitState(result.state);
   }
 
-  private undoMatch(matchId: string): void {
+  private clearUndoConfirm(): void {
+    this.confirmingUndoKey = null;
+    if (this.confirmUndoTimer !== undefined) {
+      window.clearTimeout(this.confirmUndoTimer);
+      this.confirmUndoTimer = undefined;
+    }
+  }
+
+  private handleUndoClick(matchId: string, confirmKey: string): void {
+    if (this.confirmingUndoKey !== confirmKey) {
+      this.clearUndoConfirm();
+      this.confirmingUndoKey = confirmKey;
+      this.confirmUndoTimer = window.setTimeout(() => {
+        this.confirmingUndoKey = null;
+        this.confirmUndoTimer = undefined;
+      }, 4000);
+      return;
+    }
+    this.clearUndoConfirm();
     const next = store.undoMatch(this.appState, matchId);
     if (next === this.appState) return;
     this.commitState(next);
@@ -561,24 +575,29 @@ export class RobinApp extends LitElement {
 
         ${this.showNewEventForm ? this.renderNewEventPanel() : nothing}
 
-        <nav class="tabs">
+        <nav class="tabs" aria-label="Main navigation">
           <button
             class="tab ${this.activeTab === 'tables' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'tables')}
           >
-            Tables & Matchmaker (${this.activeMatches.length}/${this.eventTables.length})
+            <span class="tab-label">Tables</span>
+            <span class="tab-count mono">${this.activeMatches.length}/${this.eventTables.length}</span>
           </button>
           <button
             class="tab ${this.activeTab === 'players' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'players')}
           >
-            Players & Standings (${this.appState.players.length})
+            <span class="tab-label">Players</span>
+            <span class="tab-count mono">${this.appState.players.length}</span>
           </button>
           <button
             class="tab ${this.activeTab === 'history' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'history')}
           >
-            Match History (${this.currentEventMatches.filter((m) => m.status === 'completed').length})
+            <span class="tab-label">History</span>
+            <span class="tab-count mono">
+              ${this.currentEventMatches.filter((m) => m.status === 'completed').length}
+            </span>
           </button>
           ${SHOW_GOOGLE_SHEETS
             ? html`
@@ -586,7 +605,7 @@ export class RobinApp extends LitElement {
                   class="tab ${this.activeTab === 'admin' ? 'active' : ''}"
                   @click=${() => (this.activeTab = 'admin')}
                 >
-                  Google Sheets Admin
+                  <span class="tab-label">Sheets</span>
                 </button>
               `
             : nothing}
@@ -600,67 +619,74 @@ export class RobinApp extends LitElement {
         </main>
       </div>
 
-      <aside class="testing-dock" aria-label="Testing tools">
-        ${this.showTestingPanel
-          ? html`
-              <div class="card testing-panel">
-                <div class="testing-head">
-                  <strong class="small">Testing Tools</strong>
-                  <button
-                    class="btn-x"
-                    title="Close testing panel"
-                    aria-label="Close testing panel"
-                    @click=${() => (this.showTestingPanel = false)}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div class="testing-actions">
-                  <button
-                    class="btn btn-secondary btn-sm"
-                    title="Add 6 sample players across a wide Elo range"
-                    @click=${this.loadSamplePlayers}
-                  >
-                    Load Sample Players
-                  </button>
-                  <button
-                    class="btn btn-secondary btn-sm"
-                    title="Generate 12 random completed 11-point sets"
-                    @click=${this.loadFakeMatchHistory}
-                  >
-                    Load Fake History
-                  </button>
-                  <button
-                    class="btn btn-purple btn-sm"
-                    title="Clear all players, matches, and events"
-                    @click=${this.resetCleanState}
-                  >
-                    Reset State
-                  </button>
-                </div>
-              </div>
-            `
-          : html`
-              <button
-                class="btn btn-secondary btn-sm testing-toggle"
-                title="Open testing panel"
-                @click=${() => (this.showTestingPanel = true)}
-              >
-                Testing
-              </button>
-            `}
-      </aside>
+      ${SHOW_TESTING_PANEL
+        ? html`
+            <aside class="testing-dock" aria-label="Testing tools">
+              ${this.showTestingPanel
+                ? html`
+                    <div class="card testing-panel">
+                      <div class="testing-head">
+                        <strong class="small">Testing Tools</strong>
+                        <button
+                          class="btn-x"
+                          title="Close testing panel"
+                          aria-label="Close testing panel"
+                          @click=${() => (this.showTestingPanel = false)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <div class="testing-actions">
+                        <button
+                          class="btn btn-secondary btn-sm"
+                          title="Add 6 sample players across a wide Elo range"
+                          @click=${this.loadSamplePlayers}
+                        >
+                          Load Sample Players
+                        </button>
+                        <button
+                          class="btn btn-secondary btn-sm"
+                          title="Generate 12 random completed 11-point sets"
+                          @click=${this.loadFakeMatchHistory}
+                        >
+                          Load Fake History
+                        </button>
+                        <button
+                          class="btn btn-purple btn-sm"
+                          title="Clear all players, matches, and events"
+                          @click=${this.resetCleanState}
+                        >
+                          Reset State
+                        </button>
+                      </div>
+                    </div>
+                  `
+                : html`
+                    <button
+                      class="btn btn-secondary btn-sm testing-toggle"
+                      title="Open testing panel"
+                      @click=${() => (this.showTestingPanel = true)}
+                    >
+                      Testing
+                    </button>
+                  `}
+            </aside>
+          `
+        : nothing}
     `;
   }
 
   private renderNewEventPanel() {
+    const defaultPlaceholder = `Club Night ${new Date().toLocaleDateString()}`;
     return html`
       <form class="banner-form" @submit=${this.handleStartNewEvent}>
         <strong>New Event:</strong>
         <input
           type="text"
-          placeholder="Event name (e.g. Friday Speedy RR)"
+          placeholder=${this.newEventInputFocused ? '' : defaultPlaceholder}
           .value=${this.newEventName}
+          @focus=${() => (this.newEventInputFocused = true)}
+          @blur=${() => (this.newEventInputFocused = false)}
           @input=${(e: Event) => (this.newEventName = (e.target as HTMLInputElement).value)}
         />
         <button type="submit" class="btn btn-primary">Start Event</button>
@@ -689,6 +715,43 @@ export class RobinApp extends LitElement {
     );
     const autoPicks = viableMatches.slice(0, openTables.length);
     const queuedMatches = viableMatches.slice(openTables.length);
+    const stagedPlayerIds = new Set<string>();
+    for (const pick of autoPicks) {
+      stagedPlayerIds.add(pick.playerAId);
+      stagedPlayerIds.add(pick.playerBId);
+    }
+    const queuedOverdueCount = diag.overduePlayerIds.filter(
+      (id) => !stagedPlayerIds.has(id)
+    ).length;
+    const queuedBlockedRematchCount = diag.blockedRematchPairs.filter(
+      ([a, b]) => !stagedPlayerIds.has(a) && !stagedPlayerIds.has(b)
+    ).length;
+
+    const busyPlayerIds = new Set<string>();
+    for (const m of this.activeMatches) {
+      busyPlayerIds.add(m.playerAId);
+      busyPlayerIds.add(m.playerBId);
+    }
+
+    const waitingPlayers = this.appState.players
+      .filter((p) => p.active && !busyPlayerIds.has(p.id) && !stagedPlayerIds.has(p.id))
+      .map((p) => {
+        const lastPlayedRef =
+          p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
+        const joinedRef = p.joinedClockMs !== undefined ? p.joinedClockMs : p.joinedAt;
+        const refClock = lastPlayedRef ?? joinedRef;
+        const waitSec = Math.max(0, (this.appState.scaledClockMs - refClock) / 1000);
+        const cooldownRemSec =
+          lastPlayedRef !== null && this.appState.constraints.cooldownSeconds > 0
+            ? Math.max(0, this.appState.constraints.cooldownSeconds - waitSec)
+            : 0;
+        const isOverdue =
+          cooldownRemSec === 0 &&
+          diag.effectiveMaxWaitSeconds > 0 &&
+          waitSec >= diag.effectiveMaxWaitSeconds;
+        return { player: p, waitSec, cooldownRemSec, isOverdue };
+      })
+      .sort((a, b) => b.waitSec - a.waitSec || b.player.rating - a.player.rating);
 
     const tableNumbers = this.eventTables;
     const lastCompleted = store.getLastCompletedEventMatch(this.appState);
@@ -699,9 +762,9 @@ export class RobinApp extends LitElement {
       <section class="section">
         <div class="section-header">
           <div>
-            <h2>Live Tables (Single Set to 11)</h2>
+            <h2>${this.appState.currentEvent.name}</h2>
             <p class="muted">
-              Standard 11-point sets, win by 2. Event clock:
+              Event clock:
               <strong class="mono">
                 ${this.currentEventMatches.length === 0
                   ? 'Not started'
@@ -712,11 +775,16 @@ export class RobinApp extends LitElement {
           ${lastCompleted
             ? html`
                 <button
-                  class="btn btn-secondary btn-sm"
+                  class="btn ${this.confirmingUndoKey === `tables:${lastCompleted.id}`
+                    ? 'btn-danger'
+                    : 'btn-secondary'} btn-sm"
                   title="Undo last completed set and revert Elo"
-                  @click=${() => this.undoMatch(lastCompleted.id)}
+                  @click=${() => this.handleUndoClick(lastCompleted.id, `tables:${lastCompleted.id}`)}
                 >
-                  Undo Last (${lastA?.name ?? lastCompleted.playerAId}
+                  ${this.confirmingUndoKey === `tables:${lastCompleted.id}`
+                    ? 'Confirm Undo?'
+                    : 'Undo Last'}
+                  (${lastA?.name ?? lastCompleted.playerAId}
                   ${lastCompleted.scoreA}-${lastCompleted.scoreB}
                   ${lastB?.name ?? lastCompleted.playerBId})
                 </button>
@@ -740,7 +808,7 @@ export class RobinApp extends LitElement {
             @click=${this.addTable}
           >
             <span class="add-table-plus">+</span>
-            <span class="muted small">Add Table</span>
+            <span class="add-table-label">Add Table</span>
           </button>
         </div>
       </section>
@@ -748,22 +816,28 @@ export class RobinApp extends LitElement {
       <section class="section two-col">
         <div class="card">
           <div class="section-header">
-            <h3>Curated Matchmaking Queue</h3>
+            <h3>Matchmaking Queue</h3>
             <span class="muted">${queuedMatches.length} up next</span>
           </div>
           <div class="pill-row" style="margin-bottom: 0.75rem;">
             ${diag.cooldownPlayerIds.length > 0
               ? html`<span class="pill pill-warn">
-                  ${diag.cooldownPlayerIds.length} on cooldown
+                  ${diag.cooldownPlayerIds.length}
+                  ${diag.cooldownPlayerIds.length === 1 ? 'player' : 'players'} on cooldown
                 </span>`
               : nothing}
-            ${diag.overduePlayerIds.length > 0
+            ${queuedOverdueCount > 0
               ? html`<span class="pill pill-danger">
-                  ${diag.overduePlayerIds.length} overdue (&ge; ${formatWait(diag.effectiveMaxWaitSeconds)})
+                  ${queuedOverdueCount}
+                  ${queuedOverdueCount === 1 ? 'player' : 'players'} overdue
+                  (&ge; ${formatWait(diag.effectiveMaxWaitSeconds)})
                 </span>`
               : nothing}
-            ${diag.blockedByImmediateRematch > 0
-              ? html`<span class="pill">${diag.blockedByImmediateRematch} blocked as rematch</span>`
+            ${queuedBlockedRematchCount > 0
+              ? html`<span class="pill">
+                  ${queuedBlockedRematchCount}
+                  ${queuedBlockedRematchCount === 1 ? 'pair' : 'pairs'} blocked as rematch
+                </span>`
               : nothing}
           </div>
           ${queuedMatches.length === 0
@@ -779,24 +853,73 @@ export class RobinApp extends LitElement {
                   ${queuedMatches.map((s) => this.renderSuggestionRow(s))}
                 </div>
               `}
+
+          <hr class="divider" />
+          <div class="section-header" style="margin-bottom: 0.45rem;">
+            <strong class="small">Waiting Players</strong>
+            <span class="muted small">${waitingPlayers.length} waiting</span>
+          </div>
+          ${waitingPlayers.length === 0
+            ? html`<p class="empty">No players waiting.</p>`
+            : html`
+                <div class="waiting-list">
+                  ${waitingPlayers.map(
+                    ({ player, waitSec, cooldownRemSec, isOverdue }, idx) => html`
+                      <div class="waiting-row">
+                        <div class="waiting-player">
+                          <span class="mono muted small">#${idx + 1}</span>
+                          <strong>${player.name}</strong>
+                          <span
+                            class="mono elo-val small"
+                            style="color: ${getEloColor(player.rating)}"
+                          >
+                            (${player.rating})
+                          </span>
+                        </div>
+                        ${cooldownRemSec > 0
+                          ? html`<span class="pill pill-warn mono">Cooldown ${formatWait(cooldownRemSec)}</span>`
+                          : html`
+                              <span class="pill ${isOverdue ? 'pill-danger' : 'pill-yellow'} mono">
+                                ${isOverdue ? 'Overdue ' : ''}${formatWait(waitSec)}
+                              </span>
+                            `}
+                      </div>
+                    `
+                  )}
+                </div>
+              `}
         </div>
 
         <div class="card">
-          <div class="section-header">
-            <h3>Constraints &amp; Elo Rules</h3>
+          <div class="section-header" style=${this.showConstraints ? '' : 'margin-bottom: 0;'}>
             <button
-              class="btn btn-ghost btn-sm"
-              @click=${() =>
-                this.commitState({
-                  ...this.appState,
-                  weights: { ...DEFAULT_WEIGHTS },
-                  constraints: { ...DEFAULT_CONSTRAINTS },
-                })}
+              type="button"
+              class="collapse-heading"
+              aria-expanded=${String(this.showConstraints)}
+              @click=${() => (this.showConstraints = !this.showConstraints)}
             >
-              Reset All
+              <h3>Constraints &amp; Elo Rules</h3>
+              <span class="muted small">${this.showConstraints ? '▾' : '▸'}</span>
             </button>
+            ${this.showConstraints
+              ? html`
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    @click=${() =>
+                      this.commitState({
+                        ...this.appState,
+                        weights: { ...DEFAULT_WEIGHTS },
+                        constraints: { ...DEFAULT_CONSTRAINTS },
+                      })}
+                  >
+                    Reset All
+                  </button>
+                `
+              : nothing}
           </div>
 
+          ${this.showConstraints
+            ? html`
           <div class="constraints-grid">
             <div class="form-field">
               <label>
@@ -970,6 +1093,8 @@ export class RobinApp extends LitElement {
                 this.updateWeight('varietyWeight', Number((e.target as HTMLInputElement).value))}
             />
           </div>
+          `
+            : nothing}
         </div>
       </section>
     `;
@@ -984,7 +1109,13 @@ export class RobinApp extends LitElement {
     const elapsedSec = Math.max(0, (this.appState.scaledClockMs - startedClock) / 1000);
 
     return html`
-      <div class="card table-card live">
+      <form
+        class="card table-card live"
+        @submit=${(e: Event) => {
+          e.preventDefault();
+          this.completeMatch(match.id);
+        }}
+      >
         <div class="table-card-head">
           <span class="badge badge-live">Table ${match.tableNumber} • Live</span>
           <span class="mono muted">${formatWait(elapsedSec)}</span>
@@ -1003,9 +1134,9 @@ export class RobinApp extends LitElement {
             </div>
             <input
               type="number"
+              inputmode="numeric"
               min="0"
               max="99"
-              placeholder="11"
               class="score-input"
               .value=${draft.a}
               @input=${(e: Event) =>
@@ -1025,9 +1156,9 @@ export class RobinApp extends LitElement {
             </div>
             <input
               type="number"
+              inputmode="numeric"
               min="0"
               max="99"
-              placeholder="7"
               class="score-input"
               .value=${draft.b}
               @input=${(e: Event) =>
@@ -1038,15 +1169,17 @@ export class RobinApp extends LitElement {
 
         ${err ? html`<p class="error-text">${err}</p>` : nothing}
 
-        <div class="table-card-foot">
-          <button class="btn btn-primary" @click=${() => this.completeMatch(match.id)}>
-            Record Set
-          </button>
-          <button class="btn btn-ghost btn-sm" @click=${() => this.cancelMatch(match.id)}>
+        <div class="table-card-foot table-card-foot-live">
+          <button type="submit" class="btn btn-primary">Record Set</button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click=${() => this.cancelMatch(match.id)}
+          >
             Cancel
           </button>
         </div>
-      </div>
+      </form>
     `;
   }
 
@@ -1138,7 +1271,7 @@ export class RobinApp extends LitElement {
           </div>
         </div>
 
-        <div class="table-card-foot">
+        <div class="table-card-foot table-card-foot-open">
           <button
             class="btn btn-primary"
             @click=${() =>
@@ -1231,169 +1364,88 @@ export class RobinApp extends LitElement {
       .sort((a, b) => b.rating - a.rating);
 
     return html`
-      <section class="section two-col">
+      <section class="section">
         <div class="card">
-          <div class="section-header">
-            <h3>Add Player (Anytime)</h3>
-          </div>
-          <form class="add-player-form" @submit=${this.handleAddPlayer}>
-            <input
-              type="text"
-              required
-              placeholder="Player name"
-              .value=${this.newPlayerName}
-              @input=${(e: Event) => (this.newPlayerName = (e.target as HTMLInputElement).value)}
-            />
-            <input
-              type="number"
-              min="100"
-              max="3500"
-              placeholder="1500"
-              title="Starting Elo (default 1500)"
-              .value=${this.newPlayerRating}
-              @input=${(e: Event) => (this.newPlayerRating = (e.target as HTMLInputElement).value)}
-            />
-            <button type="submit" class="btn btn-primary">Add</button>
-          </form>
-
-          <hr class="divider" />
-          <div class="form-field" style="margin-bottom: 0.6rem;">
-            <label>
-              Elo Collapse Toward 1500:
-              <span class="mono">${this.eloCollapsePct}%</span>
-            </label>
-            <div class="inline-control">
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                style="flex: 1; accent-color: var(--accent);"
-                .value=${String(this.eloCollapsePct)}
-                @input=${(e: Event) =>
-                  (this.eloCollapsePct = Number((e.target as HTMLInputElement).value))}
-              />
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="5"
-                style="width: 72px;"
-                .value=${String(this.eloCollapsePct)}
-                @input=${(e: Event) =>
-                  (this.eloCollapsePct = Math.max(
-                    0,
-                    Math.min(100, Number((e.target as HTMLInputElement).value) || 0)
-                  ))}
-              />
-              <button
-                type="button"
-                class="btn btn-secondary btn-sm"
-                ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
-                @mouseenter=${() => (this.previewingCollapse = true)}
-                @mouseleave=${() => (this.previewingCollapse = false)}
-                @focus=${() => (this.previewingCollapse = true)}
-                @blur=${() => (this.previewingCollapse = false)}
-                @click=${() => {
-                  this.previewingCollapse = false;
-                  this.collapseCurrentPoolElo();
-                }}
-              >
-                Collapse Elo
-              </button>
-            </div>
-          </div>
-
-          ${availableSaved.length > 0
-            ? html`
-                <div class="section-header" style="margin-bottom: 0.45rem;">
-                  <strong class="small">Add from Saved Pool (${availableSaved.length})</strong>
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    @click=${this.addAllSavedPlayersToCurrentEvent}
-                  >
-                    Add All
-                  </button>
-                </div>
-                <div class="pill-row">
-                  ${availableSaved.map((p) => {
-                    const previewRating = this.applyEloCollapse(p.rating, this.eloCollapsePct);
-                    return html`
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        title="Add ${p.name} to this event"
-                        @click=${() => this.addKnownPlayerToCurrentEvent(p)}
-                      >
-                        + ${p.name}
-                        <span class="mono muted">
-                          ${previewRating !== p.rating
-                            ? `(${p.rating} → ${previewRating})`
-                            : `(${p.rating})`}
-                        </span>
-                      </button>
-                    `;
-                  })}
-                </div>
-              `
-            : nothing}
-        </div>
-
-        <div class="card">
-          <div class="section-header">
-            <h3>Import Players from CSV</h3>
-            <label class="btn btn-secondary btn-sm file-btn">
-              Upload CSV
-              <input
-                type="file"
-                accept=".csv,text/csv,text/plain"
-                hidden
-                @change=${this.handleCsvImportFile}
-              />
-            </label>
-          </div>
-          <textarea
-            class="csv-textarea"
-            rows="3"
-            placeholder="Name, Elo&#10;Alex Chen, 1580&#10;Maya Patel, 1565"
-            .value=${this.csvImportText}
-            @input=${(e: Event) =>
-              this.handleCsvImportInput((e.target as HTMLTextAreaElement).value)}
-          ></textarea>
-          ${this.csvImportEntries.length > 0
-            ? html`
-                <div class="pill-row" style="margin-top: 0.45rem;">
-                  ${this.csvImportEntries.slice(0, 8).map(
-                    (entry) =>
-                      html`<span class="pill pill-mint">${entry.name} (${entry.rating})</span>`
-                  )}
-                  ${this.csvImportEntries.length > 8
-                    ? html`<span class="pill">+${this.csvImportEntries.length - 8} more</span>`
-                    : nothing}
-                </div>
-              `
-            : nothing}
-          <div class="row-actions" style="margin-top: 0.6rem;">
+          <div class="section-header" style=${this.showAddPlayer ? '' : 'margin-bottom: 0;'}>
             <button
               type="button"
-              class="btn btn-primary btn-sm"
-              ?disabled=${this.csvImportEntries.length === 0}
-              @click=${this.addCsvPlayersToCurrentEvent}
+              class="collapse-heading"
+              aria-expanded=${String(this.showAddPlayer)}
+              @click=${() => (this.showAddPlayer = !this.showAddPlayer)}
             >
-              Add ${this.csvImportEntries.length} CSV Players to Event
+              <h3>Add Player</h3>
+              <span class="muted small">${this.showAddPlayer ? '▾' : '▸'}</span>
             </button>
           </div>
+          ${this.showAddPlayer
+            ? html`
+                <form class="add-player-form" @submit=${this.handleAddPlayer}>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Player name"
+                    .value=${this.newPlayerName}
+                    @input=${(e: Event) => (this.newPlayerName = (e.target as HTMLInputElement).value)}
+                  />
+                  <input
+                    type="number"
+                    min="100"
+                    max="3500"
+                    placeholder="1500"
+                    title="Starting Elo (default 1500)"
+                    .value=${this.newPlayerRating}
+                    @input=${(e: Event) => (this.newPlayerRating = (e.target as HTMLInputElement).value)}
+                  />
+                  <button type="submit" class="btn btn-primary">Add</button>
+                </form>
+
+                ${availableSaved.length > 0
+                  ? html`
+                      <hr class="divider" />
+                      <div class="section-header" style="margin-bottom: 0.45rem;">
+                        <strong class="small">Add from Saved Pool (${availableSaved.length})</strong>
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          @click=${this.addAllSavedPlayersToCurrentEvent}
+                        >
+                          Add All
+                        </button>
+                      </div>
+                      <div class="pill-row">
+                        ${availableSaved.map((p) => {
+                          const previewRating = this.applyEloCollapse(p.rating, this.eloCollapsePct);
+                          return html`
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm"
+                              title="Add ${p.name} to this event"
+                              @click=${() => this.addKnownPlayerToCurrentEvent(p)}
+                            >
+                              + ${p.name}
+                              <span class="mono muted">
+                                ${previewRating !== p.rating
+                                  ? `(${p.rating} → ${previewRating})`
+                                  : `(${p.rating})`}
+                              </span>
+                            </button>
+                          `;
+                        })}
+                      </div>
+                    `
+                  : nothing}
+              `
+            : nothing}
         </div>
       </section>
 
       <section class="section">
-        <div class="card table-wrap">
+        <div class="table-wrap">
           <h3>Standings & Player Pool</h3>
           ${sorted.length === 0
             ? html`<p class="empty">No players yet. Add players above or load sample players.</p>`
             : html`
-                <table>
+                <table class="responsive-table players-table">
                   <thead>
                     <tr>
                       <th>#</th>
@@ -1445,8 +1497,8 @@ export class RobinApp extends LitElement {
                           : 0;
                       return html`
                         <tr class=${p.active ? '' : 'row-muted'}>
-                          <td class="mono">${idx + 1}</td>
-                          <td>
+                          <td class="mono" data-label="Rank">${idx + 1}</td>
+                          <td data-label="Active">
                             <input
                               type="checkbox"
                               aria-label="Toggle ${p.name} active"
@@ -1460,11 +1512,11 @@ export class RobinApp extends LitElement {
                               @change=${() => this.togglePlayerActive(p.id)}
                             />
                           </td>
-                          <td>
+                          <td data-label="Player">
                             <strong>${p.name}</strong>
                             <div class="muted small mono">${p.id}</div>
                           </td>
-                          <td class="mono rating-col">
+                          <td class="mono rating-col" data-label="Rating">
                             <strong style="color: ${getEloColor(p.rating)}">
                               ${p.rating}
                             </strong>
@@ -1490,12 +1542,12 @@ export class RobinApp extends LitElement {
                                   </span>
                                 `}
                           </td>
-                          <td class="mono">${p.wins} - ${p.losses}</td>
-                          <td class="mono">
+                          <td class="mono" data-label="W - L">${p.wins} - ${p.losses}</td>
+                          <td class="mono" data-label="Pts">
                             ${p.pointsFor}-${p.pointsAgainst}
                             <span class="muted">(${ptDiff >= 0 ? `+${ptDiff}` : ptDiff})</span>
                           </td>
-                          <td>
+                          <td data-label="Status">
                             ${isPlaying
                               ? html`<span class="badge badge-live mono">Table ${playingTable}</span>`
                               : p.active
@@ -1504,7 +1556,7 @@ export class RobinApp extends LitElement {
                                   : html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
                                 : html`<span class="badge badge-muted">Absent</span>`}
                           </td>
-                          <td class="row-actions">
+                          <td class="row-actions" data-label="Action">
                             <button
                               class="btn btn-ghost btn-sm"
                               ?disabled=${isPlaying}
@@ -1521,6 +1573,57 @@ export class RobinApp extends LitElement {
               `}
         </div>
       </section>
+
+      <section class="section">
+        <div class="card">
+          <div class="form-field" style="margin-bottom: 0;">
+            <label>
+              Fold Elo toward 1500 by
+              <span class="mono">${this.eloCollapsePct}%</span>
+            </label>
+            <div class="inline-control fold-elo-control">
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                class="fold-elo-range"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Number((e.target as HTMLInputElement).value))}
+              />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="5"
+                class="fold-elo-input"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Math.max(
+                    0,
+                    Math.min(100, Number((e.target as HTMLInputElement).value) || 0)
+                  ))}
+              />
+              <button
+                type="button"
+                class="btn btn-secondary fold-elo-btn"
+                ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
+                @mouseenter=${() => (this.previewingCollapse = true)}
+                @mouseleave=${() => (this.previewingCollapse = false)}
+                @focus=${() => (this.previewingCollapse = true)}
+                @blur=${() => (this.previewingCollapse = false)}
+                @click=${() => {
+                  this.previewingCollapse = false;
+                  this.collapseCurrentPoolElo();
+                }}
+              >
+                Fold
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -1532,40 +1635,34 @@ export class RobinApp extends LitElement {
 
     return html`
       <section class="section">
-        <div class="card table-wrap">
+        <div class="table-wrap">
           <div class="section-header">
             <h3>Completed 11-Point Sets</h3>
             <div class="row-actions">
               ${lastCompleted
                 ? html`
                     <button
-                      class="btn btn-secondary btn-sm"
+                      class="btn ${this.confirmingUndoKey === `history-last:${lastCompleted.id}`
+                        ? 'btn-danger'
+                        : 'btn-secondary'} btn-sm"
                       title="Undo most recent completed set in this event"
-                      @click=${() => this.undoMatch(lastCompleted.id)}
+                      @click=${() =>
+                        this.handleUndoClick(lastCompleted.id, `history-last:${lastCompleted.id}`)}
                     >
-                      Undo Last Match
+                      ${this.confirmingUndoKey === `history-last:${lastCompleted.id}`
+                        ? 'Confirm Undo?'
+                        : 'Undo Last Match'}
                     </button>
                   `
                 : nothing}
               <button
                 class="btn btn-secondary btn-sm"
-                title="Download progress as a JSON backup file"
-                @click=${this.handleSaveBackupFile}
+                title="Export all completed matches as CSV"
+                ?disabled=${completed.length === 0}
+                @click=${this.handleExportMatchesCsv}
               >
-                Save File
+                Export CSV
               </button>
-              <label
-                class="btn btn-secondary btn-sm file-btn"
-                title="Restore progress from a JSON backup file"
-              >
-                Load File
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  hidden
-                  @change=${this.handleLoadBackupFile}
-                />
-              </label>
             </div>
           </div>
           ${this.syncStatus ? html`<p class="status-ok" style="margin-bottom: 0.5rem;">${this.syncStatus}</p>` : nothing}
@@ -1573,7 +1670,7 @@ export class RobinApp extends LitElement {
           ${completed.length === 0
             ? html`<p class="empty">No completed sets recorded yet.</p>`
             : html`
-                <table>
+                <table class="responsive-table history-table">
                   <thead>
                     <tr>
                       <th>Time</th>
@@ -1593,23 +1690,23 @@ export class RobinApp extends LitElement {
                       const canUndo = m.eventId === this.appState.currentEvent.id;
                       return html`
                         <tr>
-                          <td class="mono muted">
+                          <td class="mono muted" data-label="Time">
                             ${new Date(m.completedAt ?? m.startedAt).toLocaleTimeString([], {
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
                           </td>
-                          <td class="mono">T${m.tableNumber}</td>
-                          <td>
+                          <td class="mono" data-label="Table">T${m.tableNumber}</td>
+                          <td data-label="Matchup">
                             <span class=${aWon ? 'winner' : ''}>${pA?.name ?? m.playerAId}</span>
                             <span class="vs">vs</span>
                             <span class=${!aWon ? 'winner' : ''}>${pB?.name ?? m.playerBId}</span>
                           </td>
-                          <td class="mono">
+                          <td class="mono" data-label="Score">
                             <strong>${m.scoreA} - ${m.scoreB}</strong>
                           </td>
-                          <td class="mono muted">${m.scoreMultiplier.toFixed(2)}x</td>
-                          <td class="mono">
+                          <td class="mono muted" data-label="Mult">${m.scoreMultiplier.toFixed(2)}x</td>
+                          <td class="mono" data-label="Elo">
                             <span class=${m.ratingDeltaA >= 0 ? 'delta-pos' : 'delta-neg'}>
                               ${m.ratingDeltaA >= 0 ? `+${m.ratingDeltaA}` : m.ratingDeltaA}
                             </span>
@@ -1618,15 +1715,19 @@ export class RobinApp extends LitElement {
                               ${m.ratingDeltaB >= 0 ? `+${m.ratingDeltaB}` : m.ratingDeltaB}
                             </span>
                           </td>
-                          <td>
+                          <td data-label="Action">
                             ${canUndo
                               ? html`
                                   <button
-                                    class="btn btn-ghost btn-sm"
+                                    class="btn ${this.confirmingUndoKey === `history-row:${m.id}`
+                                      ? 'btn-danger'
+                                      : 'btn-ghost'} btn-sm"
                                     title="Undo this match and recalculate Elo"
-                                    @click=${() => this.undoMatch(m.id)}
+                                    @click=${() => this.handleUndoClick(m.id, `history-row:${m.id}`)}
                                   >
-                                    Undo
+                                    ${this.confirmingUndoKey === `history-row:${m.id}`
+                                      ? 'Confirm?'
+                                      : 'Undo'}
                                   </button>
                                 `
                               : html`<span class="muted small">Past event</span>`}
@@ -1774,27 +1875,41 @@ export class RobinApp extends LitElement {
   }
 
   static override styles = css`
+    /* --- Mobile-First Base Styles (< 768px) --- */
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
     :host {
       display: block;
+      width: 100%;
+      max-width: 100%;
       min-height: 100svh;
+      overflow-x: hidden;
       color: var(--text);
       background: var(--bg);
     }
 
     .shell {
-      max-width: 1160px;
-      margin: 0 auto;
-      padding: 0.9rem 1rem 3rem;
+      width: 100%;
+      max-width: 100%;
+      padding: 0 0 calc(5.2rem + env(safe-area-inset-bottom));
+    }
+
+    .content {
+      padding: 0 0.5rem;
     }
 
     .topbar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      margin: -0.9rem -1rem 1rem;
-      padding: 0.8rem 1.15rem;
+      gap: 0.5rem;
+      width: 100%;
+      margin: 0 0 0.75rem;
+      padding: 0.6rem 0.75rem;
       background: var(--header-bg);
       color: var(--header-text);
       border-bottom: 1px solid var(--border);
@@ -1803,41 +1918,72 @@ export class RobinApp extends LitElement {
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.65rem;
+      gap: 0.5rem;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .brand > div {
+      min-width: 0;
+    }
+
+    .topbar-actions {
+      flex-shrink: 0;
     }
 
     .logo {
-      width: 38px;
-      height: 38px;
+      width: 44px;
+      height: 44px;
       object-fit: contain;
+      flex-shrink: 0;
     }
 
     h1 {
       margin: 0;
-      font-size: 1.25rem;
+      font-size: 1.08rem;
       font-weight: 700;
-      letter-spacing: 0.02em;
-      line-height: 1.2;
+      letter-spacing: 0.01em;
+      line-height: 1.15;
       color: var(--header-text);
     }
 
     h2 {
       margin: 0;
-      font-size: 1.05rem;
+      font-size: 1.02rem;
       font-weight: 700;
       color: var(--navy);
     }
 
     h3 {
-      margin: 0 0 0.7rem;
-      font-size: 0.96rem;
+      margin: 0 0 0.65rem;
+      font-size: 0.95rem;
       font-weight: 700;
       color: var(--navy);
     }
 
+    .collapse-heading {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--navy);
+    }
+
+    .collapse-heading h3 {
+      margin: 0;
+    }
+
     .subtitle {
-      font-size: 0.8rem;
+      display: block;
+      font-size: 0.76rem;
       color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 170px;
     }
 
     .topbar-actions,
@@ -1845,13 +1991,13 @@ export class RobinApp extends LitElement {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.45rem;
+      gap: 0.4rem;
     }
 
     .topbar .btn-secondary {
-      background: rgba(255, 255, 255, 0.78);
+      background: rgba(255, 255, 255, 0.85);
       color: var(--header-text);
-      border-color: rgba(255, 255, 255, 0.9);
+      border-color: rgba(255, 255, 255, 0.95);
     }
 
     .topbar .btn-secondary:hover:not(:disabled) {
@@ -1875,34 +2021,64 @@ export class RobinApp extends LitElement {
 
     .banner-form {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.55rem;
-      margin: 0.5rem 0 0.9rem;
-      padding: 0.75rem 1rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.5rem;
+      margin: 0.5rem 0.5rem 0.85rem;
+      padding: 0.75rem;
       background: #fff9e6;
       border: 1px solid #f7d996;
       border-radius: 6px;
-      font-size: 0.86rem;
+      font-size: 0.88rem;
     }
 
+    /* Mobile Fixed Bottom Tab Bar */
     .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-      margin: 0.4rem 0 1.1rem;
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 40;
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      gap: 0.25rem;
+      padding: 0.4rem 0.5rem calc(0.45rem + env(safe-area-inset-bottom));
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      box-shadow: 0 -2px 10px rgba(43, 52, 64, 0.06);
     }
 
     .tab {
-      background: #ffffff;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      min-height: 46px;
+      background: transparent;
       color: var(--text-muted);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 0.45rem 0.95rem;
-      font-size: 0.85rem;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 0.4rem 0.5rem;
+      font-size: 0.96rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.75rem;
+      font-weight: 700;
+      line-height: 1.2;
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--navy);
     }
 
     .tab:hover {
@@ -1916,8 +2092,14 @@ export class RobinApp extends LitElement {
       border-color: var(--navy);
     }
 
+    .tab.active .tab-count {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.35);
+      color: #ffffff;
+    }
+
     .section {
-      margin-bottom: 1.25rem;
+      margin-bottom: 1rem;
     }
 
     .section-header {
@@ -1925,27 +2107,32 @@ export class RobinApp extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.6rem;
-      margin-bottom: 0.75rem;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
     }
 
     .tables-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-      gap: 0.85rem;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.75rem;
+    }
+
+    .tables-grid > *,
+    .two-col > * {
+      min-width: 0;
     }
 
     .two-col {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-      gap: 0.85rem;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.75rem;
     }
 
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 0.9rem 1rem;
+      padding: 0.85rem;
     }
 
     .table-card.live {
@@ -1962,9 +2149,14 @@ export class RobinApp extends LitElement {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 0.7rem;
-      padding-bottom: 0.5rem;
+      margin-bottom: 0.65rem;
+      padding-bottom: 0.45rem;
       border-bottom: 1px dashed var(--border);
+    }
+
+    .table-card-head .badge {
+      font-size: 0.95rem;
+      padding: 0.25rem 0.65rem;
     }
 
     .table-card-head-right {
@@ -1975,11 +2167,11 @@ export class RobinApp extends LitElement {
 
     .add-table-card {
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
       align-items: center;
       justify-content: center;
-      gap: 0.25rem;
-      min-height: 148px;
+      gap: 0.45rem;
+      min-height: 54px;
       border: 2px dashed var(--border-strong);
       border-radius: 6px;
       background: rgba(255, 255, 255, 0.65);
@@ -1996,40 +2188,55 @@ export class RobinApp extends LitElement {
     }
 
     .add-table-plus {
-      font-size: 1.85rem;
+      font-size: 1.9rem;
       line-height: 1;
-      font-weight: 400;
+      font-weight: 500;
+    }
+
+    .add-table-label {
+      font-size: 1rem;
+      font-weight: 600;
     }
 
     .table-card-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.4rem;
-      margin-top: 0.8rem;
+      gap: 0.45rem;
+      margin-top: 0.75rem;
       padding-top: 0.6rem;
       border-top: 1px dashed var(--border);
+    }
+
+    .table-card-foot-live {
+      display: grid;
+      grid-template-columns: 1fr auto;
+    }
+
+    .table-card-foot-open {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr;
     }
 
     .player-name-row,
     .player-chip {
       display: inline-flex;
       align-items: center;
-      gap: 0.22rem;
+      gap: 0.25rem;
     }
 
     .btn-x {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 20px;
-      height: 20px;
+      width: 26px;
+      height: 26px;
       padding: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
       background: var(--bg-elevated);
       color: var(--text-muted);
-      font-size: 0.85rem;
+      font-size: 0.95rem;
       line-height: 1;
       cursor: pointer;
     }
@@ -2043,7 +2250,7 @@ export class RobinApp extends LitElement {
     .score-entry {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.55rem;
     }
 
     .player-score-row {
@@ -2056,12 +2263,14 @@ export class RobinApp extends LitElement {
     .player-info {
       display: flex;
       flex-direction: column;
+      min-width: 0;
     }
 
     .score-input {
-      width: 68px;
+      width: 78px;
+      min-height: 44px;
       text-align: center;
-      font-size: 1.05rem;
+      font-size: 1.15rem;
       font-weight: 700;
       font-family: var(--font-mono);
     }
@@ -2069,30 +2278,34 @@ export class RobinApp extends LitElement {
     .recommended-match {
       display: flex;
       flex-direction: column;
-      gap: 0.45rem;
+      gap: 0.5rem;
     }
 
     .matchup-names {
-      font-size: 0.92rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.2rem 0.35rem;
+      font-size: 0.94rem;
     }
 
     .vs {
       color: var(--pink);
       font-weight: 700;
-      margin: 0 0.3rem;
+      margin: 0 0.15rem;
       font-size: 0.82rem;
     }
 
     .pill-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.32rem;
+      gap: 0.35rem;
       margin-top: 0.2rem;
     }
 
     .pill {
-      font-size: 0.73rem;
-      padding: 0.14rem 0.55rem;
+      font-size: 0.75rem;
+      padding: 0.16rem 0.55rem;
       border-radius: 4px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
@@ -2143,14 +2356,8 @@ export class RobinApp extends LitElement {
 
     .constraints-grid {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: 1fr;
       gap: 0.75rem;
-    }
-
-    @media (max-width: 520px) {
-      .constraints-grid {
-        grid-template-columns: 1fr;
-      }
     }
 
     .constraints-grid > * {
@@ -2160,7 +2367,7 @@ export class RobinApp extends LitElement {
     .inline-control {
       display: flex;
       align-items: center;
-      gap: 0.4rem;
+      gap: 0.45rem;
       min-width: 0;
       width: 100%;
     }
@@ -2171,11 +2378,33 @@ export class RobinApp extends LitElement {
       min-width: 0;
     }
 
+    .fold-elo-range {
+      flex: 1;
+      min-width: 0;
+      accent-color: var(--accent);
+    }
+
+    .fold-elo-control .fold-elo-input {
+      flex: 0 0 72px;
+      width: 72px;
+      height: 40px;
+      min-height: 40px;
+      padding: 0 0.5rem;
+      text-align: center;
+    }
+
+    .fold-elo-control .fold-elo-btn {
+      height: 40px;
+      min-height: 40px;
+      padding: 0 0.95rem;
+      flex-shrink: 0;
+    }
+
     .cooldown-control {
       display: grid;
-      grid-template-columns: 26px minmax(0, 1fr) 26px;
+      grid-template-columns: 36px minmax(0, 1fr) 36px;
       align-items: center;
-      gap: 0.35rem;
+      gap: 0.4rem;
       width: 100%;
       max-width: 100%;
     }
@@ -2188,13 +2417,13 @@ export class RobinApp extends LitElement {
     }
 
     .btn-step {
-      width: 26px;
-      height: 26px;
+      width: 36px;
+      height: 36px;
       padding: 0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 0.9rem;
+      font-size: 1rem;
       line-height: 1;
     }
 
@@ -2203,8 +2432,9 @@ export class RobinApp extends LitElement {
       color: var(--text);
       border: 1px solid var(--border-strong);
       border-radius: 5px;
-      padding: 0.42rem 0.6rem;
-      font-size: 0.85rem;
+      padding: 0.5rem 0.6rem;
+      font-size: 1rem;
+      min-height: 44px;
     }
 
     .divider {
@@ -2216,7 +2446,7 @@ export class RobinApp extends LitElement {
     .queue-list {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.55rem;
     }
 
     .queue-row {
@@ -2224,38 +2454,58 @@ export class RobinApp extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 0.6rem;
-      padding: 0.55rem 0.75rem;
+      padding: 0.65rem 0.75rem;
       border-radius: 5px;
       background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
 
+    .waiting-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    .waiting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.4rem 0.65rem;
+      border-radius: 5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    .waiting-player {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      min-width: 0;
+    }
+
     .slider-group {
-      margin-top: 0.65rem;
+      margin-top: 0.75rem;
     }
 
     .slider-group label {
       display: flex;
       justify-content: space-between;
-      font-size: 0.82rem;
-      margin-bottom: 0.2rem;
+      font-size: 0.85rem;
+      margin-bottom: 0.25rem;
     }
 
     .slider-group input[type='range'] {
       width: 100%;
+      height: 28px;
       accent-color: var(--accent);
     }
 
     .add-player-form {
       display: grid;
-      grid-template-columns: 2fr 1fr auto;
+      grid-template-columns: 1fr;
       gap: 0.5rem;
-    }
-
-    @media (max-width: 720px) {
-      .add-player-form {
-        grid-template-columns: 1fr;
-      }
     }
 
     input[type='text'],
@@ -2264,8 +2514,15 @@ export class RobinApp extends LitElement {
       color: var(--text);
       border: 1px solid var(--border-strong);
       border-radius: 5px;
-      padding: 0.45rem 0.65rem;
-      font-size: 0.86rem;
+      padding: 0.5rem 0.7rem;
+      font-size: 1rem; /* 16px prevents iOS Safari auto-zoom */
+      min-height: 44px;
+    }
+
+    input[type='checkbox'] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent);
     }
 
     input:focus {
@@ -2277,12 +2534,12 @@ export class RobinApp extends LitElement {
     .form-field {
       display: flex;
       flex-direction: column;
-      gap: 0.28rem;
-      margin-bottom: 0.7rem;
+      gap: 0.3rem;
+      margin-bottom: 0.75rem;
     }
 
     .form-field label {
-      font-size: 0.8rem;
+      font-size: 0.84rem;
       font-weight: 600;
       color: var(--text-muted);
     }
@@ -2290,18 +2547,23 @@ export class RobinApp extends LitElement {
     .checkbox-row {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
-      font-size: 0.85rem;
+      gap: 0.5rem;
+      min-height: 36px;
+      font-size: 0.88rem;
       cursor: pointer;
     }
 
     .btn {
       border: 1px solid transparent;
       border-radius: 5px;
-      padding: 0.44rem 0.95rem;
-      font-size: 0.84rem;
+      padding: 0.55rem 0.95rem;
+      min-height: 44px;
+      font-size: 0.88rem;
       font-weight: 600;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
     }
 
@@ -2310,47 +2572,10 @@ export class RobinApp extends LitElement {
       cursor: not-allowed;
     }
 
-    .file-btn {
-      display: inline-flex;
-      align-items: center;
-    }
-
-    .new-event-panel {
-      margin: 0.5rem 0 1rem;
-      border-color: var(--accent);
-    }
-
-    .pool-checklist {
-      display: flex;
-      flex-direction: column;
-      gap: 0.35rem;
-      max-height: 150px;
-      overflow-y: auto;
-      padding: 0.5rem;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-    }
-
-    .pool-item {
-      font-size: 0.84rem;
-    }
-
-    .csv-textarea {
-      width: 100%;
-      background: #ffffff;
-      color: var(--text);
-      border: 1px solid var(--border-strong);
-      border-radius: 5px;
-      padding: 0.45rem 0.6rem;
-      font-family: var(--font-mono);
-      font-size: 0.82rem;
-      resize: vertical;
-    }
-
     .btn-sm {
-      padding: 0.3rem 0.7rem;
-      font-size: 0.78rem;
+      padding: 0.4rem 0.75rem;
+      min-height: 38px;
+      font-size: 0.82rem;
     }
 
     .btn-primary {
@@ -2372,6 +2597,16 @@ export class RobinApp extends LitElement {
     .btn-purple:hover:not(:disabled) {
       background: var(--navy-hover);
       border-color: var(--navy-hover);
+    }
+
+    .btn-danger {
+      background: var(--danger);
+      color: #ffffff;
+      border-color: var(--danger);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      filter: brightness(0.92);
     }
 
     .btn-secondary {
@@ -2402,9 +2637,9 @@ export class RobinApp extends LitElement {
 
     .badge {
       display: inline-block;
-      font-size: 0.74rem;
+      font-size: 0.75rem;
       font-weight: 700;
-      padding: 0.18rem 0.6rem;
+      padding: 0.2rem 0.58rem;
       border-radius: 4px;
       background: var(--lavender-bg);
       border: 1px solid var(--lavender-border);
@@ -2423,41 +2658,83 @@ export class RobinApp extends LitElement {
       color: var(--text-muted);
     }
 
+    /* Mobile-first responsive tables -> clean stacked cards on < 768px */
     .table-wrap {
-      overflow-x: auto;
+      overflow-x: visible;
     }
 
-    table {
+    .responsive-table {
       width: 100%;
       border-collapse: separate;
       border-spacing: 0;
-      font-size: 0.86rem;
+      font-size: 0.88rem;
     }
 
-    th,
-    td {
-      text-align: left;
-      padding: 0.55rem 0.6rem;
-      border-bottom: 1px solid var(--border);
+    .responsive-table thead {
+      display: none;
     }
 
-    th {
+    .responsive-table tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    .responsive-table tr {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.35rem 0.6rem;
+      padding: 0.7rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
       background: var(--bg-elevated);
-      color: var(--navy);
-      font-weight: 700;
-      font-size: 0.78rem;
     }
 
-    th:first-child {
-      border-top-left-radius: 5px;
+    .responsive-table td {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      padding: 0.12rem 0;
+      border: none;
+      text-align: right;
     }
 
-    th:last-child {
-      border-top-right-radius: 5px;
+    .responsive-table td::before {
+      content: attr(data-label);
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-align: left;
     }
 
-    tbody tr:nth-child(even) {
-      background: #fafcfd;
+    .responsive-table td[data-label='Player'],
+    .responsive-table td[data-label='Matchup'] {
+      grid-column: 1 / -1;
+      text-align: left;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      padding-bottom: 0.25rem;
+      border-bottom: 1px dashed var(--border);
+    }
+
+    .responsive-table td[data-label='Player']::before,
+    .responsive-table td[data-label='Matchup']::before {
+      display: none;
+    }
+
+    .responsive-table td[data-label='Player'] > div {
+      width: 100%;
+    }
+
+    .responsive-table td[data-label='Action'] {
+      grid-column: 1 / -1;
+      justify-content: flex-end;
+      padding-top: 0.2rem;
+    }
+
+    .responsive-table td[data-label='Action']::before {
+      display: none;
     }
 
     .row-muted {
@@ -2480,7 +2757,6 @@ export class RobinApp extends LitElement {
     }
 
     .rating-col {
-      min-width: 136px;
       white-space: nowrap;
     }
 
@@ -2502,7 +2778,7 @@ export class RobinApp extends LitElement {
     }
 
     .small {
-      font-size: 0.78rem;
+      font-size: 0.8rem;
     }
 
     .mono {
@@ -2516,19 +2792,19 @@ export class RobinApp extends LitElement {
 
     .empty {
       color: var(--text-muted);
-      font-size: 0.86rem;
+      font-size: 0.88rem;
       margin: 0.4rem 0;
     }
 
     .error-text {
       color: var(--danger);
-      font-size: 0.82rem;
+      font-size: 0.84rem;
       margin: 0.5rem 0 0;
     }
 
     .status-ok {
       color: var(--success);
-      font-size: 0.82rem;
+      font-size: 0.84rem;
       margin: 0.5rem 0 0;
     }
 
@@ -2538,7 +2814,7 @@ export class RobinApp extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
-      font-size: 0.85rem;
+      font-size: 0.86rem;
       line-height: 1.45;
       color: var(--text-muted);
     }
@@ -2569,8 +2845,8 @@ export class RobinApp extends LitElement {
 
     .testing-dock {
       position: fixed;
-      right: 1rem;
-      bottom: 1rem;
+      right: 0.75rem;
+      bottom: calc(4.5rem + env(safe-area-inset-bottom));
       z-index: 50;
     }
 
@@ -2578,7 +2854,7 @@ export class RobinApp extends LitElement {
       width: 210px;
       padding: 0.7rem 0.8rem;
       border-color: var(--border-strong);
-      box-shadow: 0 4px 14px rgba(43, 52, 64, 0.12);
+      box-shadow: 0 4px 14px rgba(43, 52, 64, 0.14);
     }
 
     .testing-head {
@@ -2598,7 +2874,236 @@ export class RobinApp extends LitElement {
     }
 
     .testing-toggle {
-      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.1);
+      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.12);
+    }
+
+    /* --- Progressive Enhancement: Small Tablet (>= 520px) --- */
+    @media (min-width: 520px) {
+      .constraints-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .tables-grid {
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      }
+
+      .add-table-card {
+        flex-direction: column;
+        min-height: 148px;
+      }
+
+      .add-table-plus {
+        font-size: 2.3rem;
+      }
+
+      .add-player-form {
+        grid-template-columns: 2fr 1fr auto;
+      }
+
+      .banner-form {
+        flex-direction: row;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+    }
+
+    /* --- Progressive Enhancement: Desktop / Tablet (>= 768px) --- */
+    @media (min-width: 768px) {
+      .shell {
+        padding: 0 0 3rem;
+      }
+
+      .content {
+        padding: 0 1rem;
+      }
+
+      .banner-form {
+        margin: 0.5rem 1rem 0.9rem;
+      }
+
+      .topbar {
+        margin: 0 0 1rem;
+        padding: 0.75rem 1rem;
+      }
+
+      .logo {
+        width: 48px;
+        height: 48px;
+      }
+
+      h1 {
+        font-size: 1.25rem;
+      }
+
+      .subtitle {
+        max-width: none;
+        font-size: 0.8rem;
+      }
+
+      /* Switch bottom nav bar into standard horizontal top tabs */
+      .tabs {
+        position: static;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin: 0.4rem 1rem 1.1rem;
+        padding: 0;
+        background: transparent;
+        border-top: none;
+        box-shadow: none;
+      }
+
+      .tab {
+        flex-direction: row;
+        gap: 0.45rem;
+        min-height: auto;
+        background: #ffffff;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 0.5rem 1.05rem;
+        font-size: 0.98rem;
+      }
+
+      .two-col {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.85rem;
+      }
+
+      .card {
+        padding: 0.9rem 1rem;
+      }
+
+      input[type='text'],
+      input[type='number'] {
+        padding: 0.42rem 0.62rem;
+        font-size: 0.86rem;
+        min-height: auto;
+      }
+
+      .score-input {
+        width: 68px;
+        min-height: auto;
+        font-size: 1.05rem;
+      }
+
+      .btn {
+        padding: 0.44rem 0.95rem;
+        min-height: auto;
+        font-size: 0.84rem;
+      }
+
+      .btn-sm {
+        padding: 0.3rem 0.7rem;
+        min-height: auto;
+        font-size: 0.78rem;
+      }
+
+      .fold-elo-control .fold-elo-input,
+      .fold-elo-control .fold-elo-btn {
+        height: 34px;
+        min-height: 34px;
+        padding-top: 0;
+        padding-bottom: 0;
+      }
+
+      .btn-x {
+        width: 20px;
+        height: 20px;
+        font-size: 0.85rem;
+      }
+
+      .cooldown-control {
+        grid-template-columns: 26px minmax(0, 1fr) 26px;
+        gap: 0.35rem;
+      }
+
+      .btn-step {
+        width: 26px;
+        height: 26px;
+        font-size: 0.9rem;
+      }
+
+      .checkbox-row {
+        min-height: auto;
+        font-size: 0.85rem;
+      }
+
+      input[type='checkbox'] {
+        width: 15px;
+        height: 15px;
+      }
+
+      /* Restore full multi-column data tables on desktop */
+      .table-wrap {
+        overflow-x: auto;
+      }
+
+      .responsive-table {
+        font-size: 0.86rem;
+      }
+
+      .responsive-table thead {
+        display: table-header-group;
+      }
+
+      .responsive-table tbody {
+        display: table-row-group;
+      }
+
+      .responsive-table tr {
+        display: table-row;
+        padding: 0;
+        border: none;
+        border-radius: 0;
+        background: transparent;
+      }
+
+      .responsive-table tbody tr:nth-child(even) {
+        background: #fafcfd;
+      }
+
+      .responsive-table th,
+      .responsive-table td {
+        display: table-cell;
+        text-align: left;
+        padding: 0.55rem 0.6rem;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .responsive-table td::before {
+        display: none;
+      }
+
+      .responsive-table td[data-label='Player'],
+      .responsive-table td[data-label='Matchup'],
+      .responsive-table td[data-label='Action'] {
+        border-bottom: 1px solid var(--border);
+        padding: 0.55rem 0.6rem;
+      }
+
+      .responsive-table th {
+        background: var(--bg-elevated);
+        color: var(--navy);
+        font-weight: 700;
+        font-size: 0.78rem;
+      }
+
+      .responsive-table th:first-child {
+        border-top-left-radius: 5px;
+      }
+
+      .responsive-table th:last-child {
+        border-top-right-radius: 5px;
+      }
+
+      .rating-col {
+        min-width: 136px;
+      }
+
+      .testing-dock {
+        right: 1rem;
+        bottom: 1rem;
+      }
     }
   `;
 }
