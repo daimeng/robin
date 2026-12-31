@@ -45,21 +45,13 @@ export function getEffectiveMaxWaitSeconds(
   return Math.max(0, constraints.maxWaitSeconds);
 }
 
-/**
- * Computes recent set-score performance (average point differential per set)
- * to refine Elo closeness slightly with current session form.
- */
-function recentFormOffset(player: Player): number {
-  if (player.gamesPlayed === 0) return 0;
-  const avgDiff = (player.pointsFor - player.pointsAgainst) / player.gamesPlayed;
-  return Math.max(-25, Math.min(25, avgDiff * 4));
-}
-
 export interface MatchmakingDiagnostics {
   suggestions: MatchSuggestion[];
   effectiveMaxWaitSeconds: number;
   cooldownPlayerIds: string[];
   overduePlayerIds: string[];
+  /** Actual wait seconds per eligible player ID (used to break ties among overdue players) */
+  waitSecondsByPlayerId: Record<string, number>;
   blockedByImmediateRematch: number;
 }
 
@@ -132,6 +124,7 @@ export function evaluateMatchups(
       effectiveMaxWaitSeconds,
       cooldownPlayerIds,
       overduePlayerIds: [...overdueSet],
+      waitSecondsByPlayerId: Object.fromEntries(actualWaitById),
       blockedByImmediateRematch: 0,
     };
   }
@@ -184,6 +177,7 @@ export function evaluateMatchups(
   interface LegalPair {
     suggestion: MatchSuggestion;
     overdueCount: number;
+    overdueWaitSec: number;
   }
 
   const legalPairs: LegalPair[] = [];
@@ -204,10 +198,7 @@ export function evaluateMatchups(
       const maxPairWait = Math.max(waitA, waitB);
       const waitScore = Math.min(1, 0.65 * (avgWait / maxWait) + 0.35 * (maxPairWait / maxWait));
 
-      const effA = a.rating + recentFormOffset(a);
-      const effB = b.rating + recentFormOffset(b);
-      const effDiff = Math.abs(effA - effB);
-      const eloScore = Math.exp(-(effDiff * effDiff) / (2 * eloSigma * eloSigma));
+      const eloScore = Math.exp(-(eloDiff * eloDiff) / (2 * eloSigma * eloSigma));
 
       const isImmediateRematch =
         lastOpponent.get(a.id) === b.id || lastOpponent.get(b.id) === a.id;
@@ -233,7 +224,12 @@ export function evaluateMatchups(
       const repeatDecay = Math.pow(0.85, priorMeetings);
 
       const totalScore = baseScore * gamesPriority * repeatDecay;
-      const overdueCount = (overdueSet.has(a.id) ? 1 : 0) + (overdueSet.has(b.id) ? 1 : 0);
+      const overdueA = overdueSet.has(a.id);
+      const overdueB = overdueSet.has(b.id);
+      const overdueCount = (overdueA ? 1 : 0) + (overdueB ? 1 : 0);
+      const overdueWaitSec =
+        (overdueA ? actualWaitById.get(a.id) ?? 0 : 0) +
+        (overdueB ? actualWaitById.get(b.id) ?? 0 : 0);
 
       const lastH2H = lastPairResult.get(key);
       const lastPairScore = lastH2H
@@ -244,6 +240,7 @@ export function evaluateMatchups(
 
       legalPairs.push({
         overdueCount,
+        overdueWaitSec,
         suggestion: {
           playerAId: a.id,
           playerBId: b.id,
@@ -262,9 +259,10 @@ export function evaluateMatchups(
     }
   }
 
-  // Sort: overdue players first (2 overdue > 1 overdue > 0 overdue), then by composite score
+  // Sort: overdue count desc, longest overdue wait desc, then composite score desc
   legalPairs.sort((a, b) => {
     if (b.overdueCount !== a.overdueCount) return b.overdueCount - a.overdueCount;
+    if (b.overdueWaitSec !== a.overdueWaitSec) return b.overdueWaitSec - a.overdueWaitSec;
     return b.suggestion.totalScore - a.suggestion.totalScore;
   });
 
@@ -273,6 +271,7 @@ export function evaluateMatchups(
     effectiveMaxWaitSeconds,
     cooldownPlayerIds,
     overduePlayerIds: [...overdueSet],
+    waitSecondsByPlayerId: Object.fromEntries(actualWaitById),
     blockedByImmediateRematch,
   };
 }
@@ -299,12 +298,16 @@ export interface ViableQueueResult {
 interface MatchObjective {
   pairs: number;
   overdue: number;
+  overdueWaitSec: number;
   score: number;
 }
 
 function isBetterObjective(a: MatchObjective, b: MatchObjective): boolean {
   if (a.pairs !== b.pairs) return a.pairs > b.pairs;
   if (a.overdue !== b.overdue) return a.overdue > b.overdue;
+  if (Math.abs(a.overdueWaitSec - b.overdueWaitSec) > 1e-6) {
+    return a.overdueWaitSec > b.overdueWaitSec;
+  }
   return a.score > b.score + 1e-9;
 }
 
@@ -315,7 +318,8 @@ function isBetterObjective(a: MatchObjective, b: MatchObjective): boolean {
  */
 function solveMaxAverageFitMatching(
   candidates: MatchSuggestion[],
-  overdueSet: Set<string>
+  overdueSet: Set<string>,
+  waitById: Record<string, number>
 ): MatchSuggestion[] {
   if (candidates.length === 0) return [];
 
@@ -333,22 +337,32 @@ function solveMaxAverageFitMatching(
     }
   }
 
+  const pairOverdueWait = (aId: string, bId: string): number =>
+    (overdueSet.has(aId) ? waitById[aId] ?? 0 : 0) +
+    (overdueSet.has(bId) ? waitById[bId] ?? 0 : 0);
+
+  const pairMaxOverdueWait = (aId: string, bId: string): number =>
+    Math.max(
+      overdueSet.has(aId) ? waitById[aId] ?? 0 : 0,
+      overdueSet.has(bId) ? waitById[bId] ?? 0 : 0
+    );
+
   const n = playerIds.length;
   const edgeMap = new Map<string, MatchSuggestion>();
-  const adj: Array<Array<{ to: number; edge: MatchSuggestion; overdue: number }>> = Array.from(
-    { length: n },
-    () => []
-  );
+  const adj: Array<
+    Array<{ to: number; edge: MatchSuggestion; overdue: number; overdueWaitSec: number }>
+  > = Array.from({ length: n }, () => []);
 
   for (const s of candidates) {
     const u = indexById.get(s.playerAId)!;
     const v = indexById.get(s.playerBId)!;
     const ov = (overdueSet.has(s.playerAId) ? 1 : 0) + (overdueSet.has(s.playerBId) ? 1 : 0);
+    const ovWait = pairOverdueWait(s.playerAId, s.playerBId);
     const key = u < v ? `${u}:${v}` : `${v}:${u}`;
     if (!edgeMap.has(key)) {
       edgeMap.set(key, s);
-      adj[u].push({ to: v, edge: s, overdue: ov });
-      adj[v].push({ to: u, edge: s, overdue: ov });
+      adj[u].push({ to: v, edge: s, overdue: ov, overdueWaitSec: ovWait });
+      adj[v].push({ to: u, edge: s, overdue: ov, overdueWaitSec: ovWait });
     }
   }
 
@@ -357,6 +371,13 @@ function solveMaxAverageFitMatching(
       const ovA = (overdueSet.has(a.playerAId) ? 1 : 0) + (overdueSet.has(a.playerBId) ? 1 : 0);
       const ovB = (overdueSet.has(b.playerAId) ? 1 : 0) + (overdueSet.has(b.playerBId) ? 1 : 0);
       if (ovB !== ovA) return ovB - ovA;
+      // Break ties among overdue matches by longest waiting overdue player first
+      const maxWaitA = pairMaxOverdueWait(a.playerAId, a.playerBId);
+      const maxWaitB = pairMaxOverdueWait(b.playerAId, b.playerBId);
+      if (Math.abs(maxWaitB - maxWaitA) > 1e-6) return maxWaitB - maxWaitA;
+      const sumWaitA = pairOverdueWait(a.playerAId, a.playerBId);
+      const sumWaitB = pairOverdueWait(b.playerAId, b.playerBId);
+      if (Math.abs(sumWaitB - sumWaitA) > 1e-6) return sumWaitB - sumWaitA;
       return b.totalScore - a.totalScore;
     });
   };
@@ -366,13 +387,13 @@ function solveMaxAverageFitMatching(
     const totalStates = 1 << n;
     const dpPairs = new Int8Array(totalStates);
     const dpOverdue = new Int8Array(totalStates);
+    const dpOverdueWait = new Float64Array(totalStates);
     const dpScore = new Float64Array(totalStates);
     const dpChoice = new Int8Array(totalStates); // -1 = skip first unset, >=0 = partner index
     dpPairs.fill(-1);
 
     const solve = (mask: number): void => {
       if (dpPairs[mask] !== -1) return;
-      // Find first available (unset) player
       let first = -1;
       for (let i = 0; i < n; i++) {
         if ((mask & (1 << i)) === 0) {
@@ -383,29 +404,30 @@ function solveMaxAverageFitMatching(
       if (first === -1) {
         dpPairs[mask] = 0;
         dpOverdue[mask] = 0;
+        dpOverdueWait[mask] = 0;
         dpScore[mask] = 0;
         dpChoice[mask] = -1;
         return;
       }
 
-      // Option 1: Leave `first` unmatched
       const skipMask = mask | (1 << first);
       solve(skipMask);
       let best: MatchObjective = {
         pairs: dpPairs[skipMask],
         overdue: dpOverdue[skipMask],
+        overdueWaitSec: dpOverdueWait[skipMask],
         score: dpScore[skipMask],
       };
       let bestPartner = -1;
 
-      // Option 2: Match `first` with an unmatched legal partner
-      for (const { to, edge, overdue } of adj[first]) {
+      for (const { to, edge, overdue, overdueWaitSec } of adj[first]) {
         if ((mask & (1 << to)) !== 0) continue;
         const nextMask = mask | (1 << first) | (1 << to);
         solve(nextMask);
         const cand: MatchObjective = {
           pairs: dpPairs[nextMask] + 1,
           overdue: dpOverdue[nextMask] + overdue,
+          overdueWaitSec: dpOverdueWait[nextMask] + overdueWaitSec,
           score: dpScore[nextMask] + edge.totalScore,
         };
         if (isBetterObjective(cand, best)) {
@@ -416,13 +438,13 @@ function solveMaxAverageFitMatching(
 
       dpPairs[mask] = best.pairs;
       dpOverdue[mask] = best.overdue;
+      dpOverdueWait[mask] = best.overdueWaitSec;
       dpScore[mask] = best.score;
       dpChoice[mask] = bestPartner;
     };
 
     solve(0);
 
-    // Reconstruct optimal matching
     const picked: MatchSuggestion[] = [];
     let mask = 0;
     while (true) {
@@ -451,8 +473,12 @@ function solveMaxAverageFitMatching(
   const getEdge = (u: number, v: number): MatchSuggestion | undefined =>
     edgeMap.get(u < v ? `${u}:${v}` : `${v}:${u}`);
   const edgeWeight = (u: number, v: number, e: MatchSuggestion): number => {
-    const ov = (overdueSet.has(playerIds[u]) ? 1 : 0) + (overdueSet.has(playerIds[v]) ? 1 : 0);
-    return ov * 10 + e.totalScore;
+    const aId = playerIds[u];
+    const bId = playerIds[v];
+    const ov = (overdueSet.has(aId) ? 1 : 0) + (overdueSet.has(bId) ? 1 : 0);
+    const ovWait = pairOverdueWait(aId, bId);
+    // Lexicographic weight: overdue count >> overdue wait seconds >> fit score
+    return ov * 1_000_000 + ovWait * 10 + e.totalScore;
   };
 
   const mate = new Int32Array(n).fill(-1);
@@ -593,7 +619,11 @@ export function buildViableMatchQueue(
       : firstDiag.suggestions;
 
   const overdueSet = new Set(firstDiag.overduePlayerIds);
-  const viableMatches = solveMaxAverageFitMatching(candidates, overdueSet);
+  const viableMatches = solveMaxAverageFitMatching(
+    candidates,
+    overdueSet,
+    firstDiag.waitSecondsByPlayerId
+  );
 
   return {
     firstDiag,
