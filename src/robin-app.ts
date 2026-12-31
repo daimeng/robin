@@ -81,9 +81,8 @@ export class RobinApp extends LitElement {
   @state() private showTestingPanel: boolean =
     typeof window === 'undefined' ? true : window.innerWidth >= 768;
 
-  // Collapsible constraints card (collapsed on mobile, open on desktop)
-  @state() private showConstraints: boolean =
-    typeof window === 'undefined' ? true : window.innerWidth >= 768;
+  // Collapsible constraints card (collapsed by default on both mobile and desktop)
+  @state() private showConstraints = false;
 
   // Google Sheets sync status
   @state() private googleSignedIn = false;
@@ -1228,7 +1227,7 @@ export class RobinApp extends LitElement {
                 class="mono elo-val"
                 style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}"
               >
-                ${pA?.rating ?? DEFAULT_RATING}
+                (${pA?.rating ?? DEFAULT_RATING})
               </span>
             </div>
             <input
@@ -1250,7 +1249,7 @@ export class RobinApp extends LitElement {
                 class="mono elo-val"
                 style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}"
               >
-                ${pB?.rating ?? DEFAULT_RATING}
+                (${pB?.rating ?? DEFAULT_RATING})
               </span>
             </div>
             <input
@@ -1327,9 +1326,17 @@ export class RobinApp extends LitElement {
         </div>
 
         <div class="recommended-match">
-          <div class="matchup-names">
-            <span class="player-chip">
-              <strong>${pA?.name}</strong>
+          <div class="open-match-players">
+            <div class="player-score-row open-player-row">
+              <div class="player-info">
+                <strong>${pA?.name}</strong>
+                <span
+                  class="mono elo-val"
+                  style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}"
+                >
+                  (${pA?.rating})
+                </span>
+              </div>
               <button
                 class="btn-x"
                 title="Mark ${pA?.name ?? 'Player A'} absent & skip"
@@ -1338,16 +1345,17 @@ export class RobinApp extends LitElement {
               >
                 ×
               </button>
-              <span
-                class="mono elo-val"
-                style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}"
-              >
-                (${pA?.rating})
-              </span>
-            </span>
-            <span class="vs">vs</span>
-            <span class="player-chip">
-              <strong>${pB?.name}</strong>
+            </div>
+            <div class="player-score-row open-player-row">
+              <div class="player-info">
+                <strong>${pB?.name}</strong>
+                <span
+                  class="mono elo-val"
+                  style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}"
+                >
+                  (${pB?.rating})
+                </span>
+              </div>
               <button
                 class="btn-x"
                 title="Mark ${pB?.name ?? 'Player B'} absent & skip"
@@ -1356,13 +1364,7 @@ export class RobinApp extends LitElement {
               >
                 ×
               </button>
-              <span
-                class="mono elo-val"
-                style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}"
-              >
-                (${pB?.rating})
-              </span>
-            </span>
+            </div>
           </div>
           ${recommended.lastPairScore
             ? html`
@@ -2368,6 +2370,13 @@ export class RobinApp extends LitElement {
       padding: 0.85rem;
     }
 
+    .table-card.open,
+    .table-card.live {
+      display: flex;
+      flex-direction: column;
+      min-height: 220px;
+    }
+
     .table-card.live {
       border-color: var(--live);
       background: #ffffff;
@@ -2436,7 +2445,7 @@ export class RobinApp extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 0.45rem;
-      margin-top: 0.75rem;
+      margin-top: auto;
       padding-top: 0.6rem;
       border-top: 1px dashed var(--border);
     }
@@ -2484,35 +2493,64 @@ export class RobinApp extends LitElement {
     .score-entry {
       display: flex;
       flex-direction: column;
-      gap: 0.55rem;
+      gap: 0.4rem;
+      margin-bottom: 0.5rem;
     }
 
     .player-score-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.6rem;
+      gap: 0.5rem;
     }
 
     .player-info {
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
+      align-items: baseline;
+      gap: 0.35rem;
       min-width: 0;
+      overflow: hidden;
     }
 
-    .score-input {
-      width: 78px;
-      min-height: 44px;
+    .player-info strong {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .player-info .elo-val {
+      flex-shrink: 0;
+      font-size: 0.88rem;
+    }
+
+    input[type='number'].score-input {
+      width: 68px;
+      height: 36px;
+      min-height: 36px;
+      padding: 0 0.4rem;
       text-align: center;
-      font-size: 1.15rem;
+      font-size: 1.05rem;
       font-weight: 700;
       font-family: var(--font-mono);
+      flex-shrink: 0;
     }
 
     .recommended-match {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.45rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .open-match-players {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .open-player-row {
+      min-height: 36px;
     }
 
     .matchup-names {
@@ -3141,7 +3179,7 @@ export class RobinApp extends LitElement {
 
       .add-table-card {
         flex-direction: column;
-        min-height: 148px;
+        min-height: 220px;
       }
 
       .add-table-plus {
@@ -3166,40 +3204,34 @@ export class RobinApp extends LitElement {
       }
 
       .content {
+        max-width: 960px;
+        margin: 0 auto;
         padding: 0 1rem;
       }
 
       .banner-form {
-        margin: 0.5rem 1rem 0.9rem;
+        max-width: 928px;
+        margin: 0.5rem auto 0.9rem;
       }
 
       .topbar {
-        margin: 0 0 1rem;
-        padding: 0.75rem 1rem;
-      }
-
-      .logo {
-        width: 48px;
-        height: 48px;
-      }
-
-      h1 {
-        font-size: 1.25rem;
+        margin: 0 0 0.85rem;
+        padding: 0.7rem 1rem;
       }
 
       .subtitle {
         max-width: none;
-        font-size: 0.8rem;
       }
 
-      /* Switch bottom nav bar into standard horizontal top tabs */
+      /* Switch bottom nav bar into horizontal top tabs */
       .tabs {
         position: static;
         display: flex;
         flex-wrap: wrap;
         gap: 0.4rem;
-        margin: 0.4rem 1rem 1.1rem;
-        padding: 0;
+        max-width: 960px;
+        margin: 0.4rem auto 1rem;
+        padding: 0 1rem;
         background: transparent;
         border-top: none;
         box-shadow: none;
@@ -3208,90 +3240,16 @@ export class RobinApp extends LitElement {
       .tab {
         flex-direction: row;
         gap: 0.45rem;
-        min-height: auto;
+        min-height: 42px;
         background: #ffffff;
         border: 1px solid var(--border);
-        border-radius: 5px;
-        padding: 0.5rem 1.05rem;
-        font-size: 0.98rem;
+        border-radius: 6px;
+        padding: 0.45rem 1rem;
       }
 
-      .two-col {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.85rem;
-      }
-
-      .card {
-        padding: 0.9rem 1rem;
-      }
-
-      input[type='text'],
-      input[type='number'] {
-        padding: 0.42rem 0.62rem;
-        font-size: 0.86rem;
-        min-height: auto;
-      }
-
-      .score-input {
-        width: 68px;
-        min-height: auto;
-        font-size: 1.05rem;
-      }
-
-      .btn {
-        padding: 0.44rem 0.95rem;
-        min-height: auto;
-        font-size: 0.84rem;
-      }
-
-      .btn-sm {
-        padding: 0.3rem 0.7rem;
-        min-height: auto;
-        font-size: 0.78rem;
-      }
-
-      .fold-elo-control .fold-elo-input,
-      .fold-elo-control .fold-elo-btn {
-        height: 34px;
-        min-height: 34px;
-        padding-top: 0;
-        padding-bottom: 0;
-      }
-
-      .btn-x {
-        width: 20px;
-        height: 20px;
-        font-size: 0.85rem;
-      }
-
-      .cooldown-control {
-        grid-template-columns: 26px minmax(0, 1fr) 26px;
-        gap: 0.35rem;
-      }
-
-      .btn-step {
-        width: 26px;
-        height: 26px;
-        font-size: 0.9rem;
-      }
-
-      .checkbox-row {
-        min-height: auto;
-        font-size: 0.85rem;
-      }
-
-      input[type='checkbox'] {
-        width: 15px;
-        height: 15px;
-      }
-
-      /* Restore full multi-column data tables on desktop */
+      /* Restore multi-column data tables on desktop */
       .table-wrap {
         overflow-x: auto;
-      }
-
-      .responsive-table {
-        font-size: 0.86rem;
       }
 
       .responsive-table thead {
@@ -3337,7 +3295,7 @@ export class RobinApp extends LitElement {
         background: var(--bg-elevated);
         color: var(--navy);
         font-weight: 700;
-        font-size: 0.78rem;
+        font-size: 0.8rem;
       }
 
       .responsive-table th:first-child {
