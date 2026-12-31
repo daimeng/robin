@@ -313,6 +313,10 @@ export class RobinApp extends LitElement {
     this.commitState(store.removePlayer(this.appState, playerId));
   }
 
+  private skipPlayerCooldown(playerId: string): void {
+    this.commitState(store.skipPlayerCooldown(this.appState, playerId));
+  }
+
   // --- Event & Table Management ---
 
   private applyEloCollapse(rating: number, collapsePct: number): number {
@@ -856,7 +860,9 @@ export class RobinApp extends LitElement {
         const refClock = lastPlayedRef ?? joinedRef;
         const waitSec = Math.max(0, (this.appState.scaledClockMs - refClock) / 1000);
         const cooldownRemSec =
-          lastPlayedRef !== null && this.appState.constraints.cooldownSeconds > 0
+          !p.cooldownSkipped &&
+          lastPlayedRef !== null &&
+          this.appState.constraints.cooldownSeconds > 0
             ? Math.max(0, this.appState.constraints.cooldownSeconds - waitSec)
             : 0;
         const isOverdue =
@@ -991,7 +997,21 @@ export class RobinApp extends LitElement {
                           </span>
                         </div>
                         ${cooldownRemSec > 0
-                          ? html`<span class="pill pill-warn mono">Cooldown ${formatWait(cooldownRemSec)}</span>`
+                          ? html`
+                              <div class="waiting-actions">
+                                <span class="pill pill-warn mono">
+                                  Cooldown ${formatWait(cooldownRemSec)}
+                                </span>
+                                <button
+                                  type="button"
+                                  class="btn btn-secondary btn-xs"
+                                  title="Skip cooldown for ${player.name}"
+                                  @click=${() => this.skipPlayerCooldown(player.id)}
+                                >
+                                  Skip
+                                </button>
+                              </div>
+                            `
                           : html`
                               <span class="pill ${isOverdue ? 'pill-danger' : 'pill-yellow'} mono">
                                 ${isOverdue ? 'Overdue ' : ''}${formatWait(waitSec)}
@@ -1742,6 +1762,7 @@ export class RobinApp extends LitElement {
                       const cooldownRemSec =
                         !isPlaying &&
                         p.active &&
+                        !p.cooldownSkipped &&
                         lastPlayedRef !== null &&
                         this.appState.constraints.cooldownSeconds > 0
                           ? Math.max(
@@ -2797,6 +2818,19 @@ export class RobinApp extends LitElement {
       align-items: center;
       gap: 0.35rem;
       min-width: 0;
+    }
+
+    .waiting-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-shrink: 0;
+    }
+
+    .waiting-actions .btn-xs {
+      padding: 0.2rem 0.55rem;
+      min-height: 28px;
+      font-size: 0.76rem;
     }
 
     .slider-group {

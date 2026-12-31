@@ -21,6 +21,8 @@ export interface Player {
   lastPlayedClockMs?: number | null;
   /** Scaled event clock (ms) when the player joined/checked into the current event */
   joinedClockMs?: number;
+  /** When true, bypasses the post-match cooldown until the player's next completed set */
+  cooldownSkipped?: boolean;
 }
 
 export type MatchStatus = 'in_progress' | 'completed';

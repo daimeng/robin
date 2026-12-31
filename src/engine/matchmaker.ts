@@ -96,7 +96,7 @@ export function evaluateMatchups(
       p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
     const joinedRef = p.joinedClockMs !== undefined ? p.joinedClockMs : p.joinedAt;
 
-    if (lastPlayedRef !== null && constraints.cooldownSeconds > 0) {
+    if (!p.cooldownSkipped && lastPlayedRef !== null && constraints.cooldownSeconds > 0) {
       const sinceLastSec = Math.max(0, (now - lastPlayedRef) / 1000);
       if (sinceLastSec < constraints.cooldownSeconds) {
         cooldownPlayerIds.push(p.id);

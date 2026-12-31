@@ -191,6 +191,20 @@ describe('Critical User Journeys', () => {
     assert.equal(diag.cooldownPlayerIds.length, 2);
     assert.equal(diag.suggestions.length, 1); // C vs D is legal
 
+    // Skipping cooldown for A makes A immediately eligible without inflating wait time
+    const skippedA = store.skipPlayerCooldown(state, 'a-one-1');
+    const skipDiag = evaluateMatchups(
+      skippedA.players,
+      skippedA.matches,
+      skippedA.currentEvent.id,
+      skippedA.weights,
+      skippedA.constraints,
+      2,
+      skippedA.scaledClockMs
+    );
+    assert.deepEqual(skipDiag.cooldownPlayerIds, ['b-two-1']);
+    assert.equal(skipDiag.waitSecondsByPlayerId['a-one-1'], 60);
+
     // After 2-min cooldown expires (t = 120s):
     // With allowImmediateRematch = false (default), A-B is blocked as an immediate rematch
     state = store.tickEventClock(state, 60_000);

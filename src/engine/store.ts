@@ -365,6 +365,16 @@ export function removePlayer(state: AppState, playerId: string): AppState {
   };
 }
 
+export function skipPlayerCooldown(state: AppState, playerId: string): AppState {
+  if (isPlayerInActiveMatch(state, playerId)) return state;
+  return {
+    ...state,
+    players: state.players.map((p) =>
+      p.id === playerId ? { ...p, cooldownSkipped: true } : p
+    ),
+  };
+}
+
 // --- Event & Table Actions ---
 
 export function startNewEvent(
@@ -395,6 +405,7 @@ export function startNewEvent(
     joinedAt: now,
     lastPlayedClockMs: null,
     joinedClockMs: 0,
+    cooldownSkipped: false,
   }));
 
   return {
@@ -553,6 +564,7 @@ export function completeMatch(
         pointsAgainst: p.pointsAgainst + scoreB,
         lastPlayedAt: now,
         lastPlayedClockMs: state.scaledClockMs,
+        cooldownSkipped: false,
       };
     }
     if (p.id === pB.id) {
@@ -566,6 +578,7 @@ export function completeMatch(
         pointsAgainst: p.pointsAgainst + scoreA,
         lastPlayedAt: now,
         lastPlayedClockMs: state.scaledClockMs,
+        cooldownSkipped: false,
       };
     }
     return p;
