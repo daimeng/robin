@@ -7,12 +7,15 @@ import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts
 import {
   createInitialState,
   exportMatchesToCsv,
+  exportPlayersToCsv,
+  generatePlayerSlugId,
   loadLocalState,
   loadSheetsConfig,
+  parsePlayersCsv,
   saveLocalState,
   saveSheetsConfig,
 } from './services/storage.ts';
-import type { SheetsConfig } from './services/storage.ts';
+import type { CsvPlayerEntry, SheetsConfig } from './services/storage.ts';
 import { DEFAULT_CONSTRAINTS, DEFAULT_RATING, DEFAULT_WEIGHTS } from './types.ts';
 import type {
   AppState,
@@ -58,6 +61,8 @@ export class RobinApp extends LitElement {
   // Add player form (collapsible section)
   @state() private showAddPlayer = false;
   @state() private newPlayerName = '';
+  @state() private newPlayerId = '';
+  @state() private newPlayerIdTouched = false;
   @state() private newPlayerRating = String(DEFAULT_RATING);
 
   // New event modal/inline form
@@ -65,9 +70,12 @@ export class RobinApp extends LitElement {
   @state() private newEventName = '';
   @state() private newEventInputFocused = false;
 
-  // Players tab carry-over collapse
+  // Players tab carry-over collapse & CSV import
   @state() private eloCollapsePct = 50;
   @state() private previewingCollapse = false;
+  @state() private csvImportText = '';
+  @state() private csvImportEntries: CsvPlayerEntry[] = [];
+  @state() private csvDeleteMissing = false;
 
   // Floating testing panel (collapsed on mobile so it doesn't block content; open on desktop)
   @state() private showTestingPanel: boolean =
@@ -157,13 +165,33 @@ export class RobinApp extends LitElement {
     return store.getAllKnownPlayers(this.appState);
   }
 
+  private get suggestedNewPlayerId(): string {
+    const trimmed = this.newPlayerName.trim();
+    if (!trimmed) return '';
+    return generatePlayerSlugId(
+      trimmed,
+      this.allKnownPlayers.map((p) => p.id)
+    );
+  }
+
   private handleAddPlayer(e: Event): void {
     e.preventDefault();
     const parsedRating = Number.parseInt(this.newPlayerRating, 10);
-    const next = store.addPlayer(this.appState, this.newPlayerName, parsedRating);
+    const explicitId = (
+      this.newPlayerIdTouched ? this.newPlayerId : this.suggestedNewPlayerId
+    ).trim();
+    const next = store.addPlayer(
+      this.appState,
+      this.newPlayerName,
+      parsedRating,
+      Date.now(),
+      explicitId || undefined
+    );
     if (next === this.appState) return;
     this.commitState(next);
     this.newPlayerName = '';
+    this.newPlayerId = '';
+    this.newPlayerIdTouched = false;
     this.newPlayerRating = String(DEFAULT_RATING);
   }
 
@@ -278,6 +306,46 @@ export class RobinApp extends LitElement {
 
   private applyEloCollapse(rating: number, collapsePct: number): number {
     return store.applyEloCollapse(rating, collapsePct);
+  }
+
+  private handleCsvImportInput(raw: string): void {
+    this.csvImportText = raw;
+    this.csvImportEntries = parsePlayersCsv(raw);
+  }
+
+  private async handleCsvImportFile(e: Event): Promise<void> {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const text = await file.text();
+    this.handleCsvImportInput(text);
+  }
+
+  private addCsvPlayersToCurrentEvent(): void {
+    const next = store.addPlayersFromCsv(
+      this.appState,
+      this.csvImportText,
+      Date.now(),
+      this.csvDeleteMissing
+    );
+    if (next === this.appState) return;
+    this.commitState(next);
+    this.csvImportText = '';
+    this.csvImportEntries = [];
+    this.csvDeleteMissing = false;
+  }
+
+  private handleExportPlayersCsv(): void {
+    const csv = exportPlayersToCsv(this.appState);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `speedy-robin-players-${dateTag}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   private addKnownPlayerToCurrentEvent(knownPlayer: Player): void {
@@ -724,6 +792,10 @@ export class RobinApp extends LitElement {
         >
           Cancel
         </button>
+        <span class="banner-note">
+          Note: Starting a new event will wipe the current event's match history and tables (players
+          and their ratings will carry over).
+        </span>
       </form>
     `;
   }
@@ -1389,6 +1461,15 @@ export class RobinApp extends LitElement {
     const allActive = toggleable.length > 0 && toggleable.every((p) => p.active);
     const someActive = toggleable.some((p) => p.active) && !allActive;
     const currentIds = new Set(this.appState.players.map((p) => p.id));
+    const csvIds = new Set(
+      this.csvImportEntries.map((e) => e.id?.trim()).filter((id): id is string => Boolean(id))
+    );
+    const csvPlayersToDelete =
+      this.csvDeleteMissing && this.csvImportEntries.length > 0
+        ? this.appState.players.filter(
+            (p) => !csvIds.has(p.id) && !busyTableByPlayerId.has(p.id)
+          )
+        : [];
     const availableSaved = this.allKnownPlayers
       .filter((p) => !currentIds.has(p.id))
       .sort((a, b) => b.rating - a.rating);
@@ -1418,6 +1499,17 @@ export class RobinApp extends LitElement {
                     @input=${(e: Event) => (this.newPlayerName = (e.target as HTMLInputElement).value)}
                   />
                   <input
+                    type="text"
+                    placeholder="Player ID (auto)"
+                    title="Player ID (defaults from name; matching an existing ID updates that player)"
+                    .value=${this.newPlayerIdTouched ? this.newPlayerId : this.suggestedNewPlayerId}
+                    @input=${(e: Event) => {
+                      const val = (e.target as HTMLInputElement).value;
+                      this.newPlayerId = val;
+                      this.newPlayerIdTouched = val.trim().length > 0;
+                    }}
+                  />
+                  <input
                     type="number"
                     min="100"
                     max="3500"
@@ -1426,8 +1518,103 @@ export class RobinApp extends LitElement {
                     .value=${this.newPlayerRating}
                     @input=${(e: Event) => (this.newPlayerRating = (e.target as HTMLInputElement).value)}
                   />
-                  <button type="submit" class="btn btn-primary">Add</button>
+                  <button type="submit" class="btn btn-primary">
+                    ${this.newPlayerIdTouched && currentIds.has(this.newPlayerId.trim())
+                      ? 'Update'
+                      : 'Add'}
+                  </button>
                 </form>
+                ${this.newPlayerIdTouched && currentIds.has(this.newPlayerId.trim())
+                  ? html`
+                      <div class="pill-row" style="margin-top: 0.45rem;">
+                        <span class="pill pill-yellow">
+                          ID "${this.newPlayerId.trim()}" exists — will override current player
+                        </span>
+                      </div>
+                    `
+                  : nothing}
+
+                <hr class="divider" />
+                <div class="section-header" style="margin-bottom: 0.45rem;">
+                  <strong class="small">Import Players from CSV</strong>
+                  <label class="btn btn-secondary btn-sm file-btn">
+                    Upload CSV
+                    <input
+                      type="file"
+                      accept=".csv,text/csv,text/plain"
+                      hidden
+                      @change=${this.handleCsvImportFile}
+                    />
+                  </label>
+                </div>
+                <textarea
+                  class="csv-textarea"
+                  rows="3"
+                  placeholder="Name, ID, Elo&#10;Alex Chen, chen-alex-1, 1580&#10;Maya Patel, patel-maya-1, 1565"
+                  .value=${this.csvImportText}
+                  @input=${(e: Event) =>
+                    this.handleCsvImportInput((e.target as HTMLTextAreaElement).value)}
+                ></textarea>
+                ${this.csvImportEntries.length > 0
+                  ? html`
+                      <div class="pill-row" style="margin-top: 0.45rem;">
+                        ${this.csvImportEntries.slice(0, 8).map((entry) => {
+                          const willOverride = Boolean(entry.id && currentIds.has(entry.id));
+                          return html`
+                            <span
+                              class="pill ${willOverride ? 'pill-yellow' : 'pill-mint'}"
+                              title=${willOverride
+                                ? `ID "${entry.id}" already exists — will override current player`
+                                : entry.id
+                                  ? `ID: ${entry.id}`
+                                  : 'New player'}
+                            >
+                              ${entry.name} (${entry.rating})${willOverride ? ' • overrides' : ''}
+                            </span>
+                          `;
+                        })}
+                        ${this.csvImportEntries.length > 8
+                          ? html`<span class="pill">+${this.csvImportEntries.length - 8} more</span>`
+                          : nothing}
+                        ${csvPlayersToDelete.slice(0, 8).map(
+                          (p) => html`
+                            <span
+                              class="pill pill-danger"
+                              title="Not in CSV — will be deleted"
+                            >
+                              ${p.name} (${p.rating}) • delete
+                            </span>
+                          `
+                        )}
+                        ${csvPlayersToDelete.length > 8
+                          ? html`<span class="pill pill-danger">
+                              +${csvPlayersToDelete.length - 8} more to delete
+                            </span>`
+                          : nothing}
+                      </div>
+                    `
+                  : nothing}
+                <div class="row-actions" style="margin-top: 0.55rem; justify-content: space-between;">
+                  <label class="checkbox-row small">
+                    <input
+                      type="checkbox"
+                      .checked=${this.csvDeleteMissing}
+                      @change=${(e: Event) =>
+                        (this.csvDeleteMissing = (e.target as HTMLInputElement).checked)}
+                    />
+                    <span>Delete players not in CSV</span>
+                  </label>
+                  <button
+                    type="button"
+                    class="btn ${csvPlayersToDelete.length > 0 ? 'btn-danger' : 'btn-primary'} btn-sm"
+                    ?disabled=${this.csvImportEntries.length === 0}
+                    @click=${this.addCsvPlayersToCurrentEvent}
+                  >
+                    Import ${this.csvImportEntries.length} CSV Players${csvPlayersToDelete.length > 0
+                      ? ` (Delete ${csvPlayersToDelete.length})`
+                      : ''}
+                  </button>
+                </div>
 
                 ${availableSaved.length > 0
                   ? html`
@@ -1471,7 +1658,17 @@ export class RobinApp extends LitElement {
 
       <section class="section">
         <div class="table-wrap">
-          <h3>Standings & Player Pool</h3>
+          <div class="section-header">
+            <h3>Standings & Player Pool</h3>
+            <button
+              class="btn btn-secondary btn-sm"
+              title="Export current players as CSV"
+              ?disabled=${sorted.length === 0}
+              @click=${this.handleExportPlayersCsv}
+            >
+              Export CSV
+            </button>
+          </div>
           ${sorted.length === 0
             ? html`<p class="empty">No players yet. Add players above or load sample players.</p>`
             : html`
@@ -2062,6 +2259,12 @@ export class RobinApp extends LitElement {
       font-size: 0.88rem;
     }
 
+    .banner-note {
+      flex-basis: 100%;
+      font-size: 0.8rem;
+      color: var(--yellow);
+    }
+
     /* Mobile Fixed Bottom Tab Bar */
     .tabs {
       position: fixed;
@@ -2603,6 +2806,24 @@ export class RobinApp extends LitElement {
       cursor: not-allowed;
     }
 
+    .file-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .csv-textarea {
+      width: 100%;
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 0.55rem 0.65rem;
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      resize: vertical;
+    }
+
     .btn-sm {
       padding: 0.4rem 0.75rem;
       min-height: 38px;
@@ -2928,7 +3149,7 @@ export class RobinApp extends LitElement {
       }
 
       .add-player-form {
-        grid-template-columns: 2fr 1fr auto;
+        grid-template-columns: 2fr 1.5fr 1fr auto;
       }
 
       .banner-form {

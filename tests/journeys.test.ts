@@ -5,23 +5,56 @@ import { buildViableMatchQueue, evaluateMatchups } from '../src/engine/matchmake
 import * as store from '../src/engine/store.ts';
 import {
   createInitialState,
+  exportPlayersToCsv,
   exportStateToJson,
   parseImportedState,
+  parsePlayersCsv,
 } from '../src/services/storage.ts';
 
 describe('Critical User Journeys', () => {
-  it('Journey 1: Onboarding players, slug IDs, matchmaking, and 11-point set completion', () => {
+  it('Journey 1: Onboarding players (manual + CSV import/export), slug IDs, matchmaking, and 11-point set completion', () => {
     let state = createInitialState();
 
     // Event clock does not advance before the first match starts
     state = store.tickEventClock(state, 60_000);
     assert.equal(state.scaledClockMs, 0);
 
-    // Add players (with duplicate name, punctuation, and default rating)
+    // Add players manually and via CSV (with duplicate name, punctuation, and default rating)
     state = store.addPlayer(state, 'Alex Chen', 1500);
-    state = store.addPlayer(state, 'Alex Chen', 1500);
-    state = store.addPlayer(state, "Mary-Jane O'Brien!", 1520);
-    state = store.addPlayer(state, 'Sam Rivera');
+    state = store.addPlayersFromCsv(
+      state,
+      "Name,Elo\nAlex Chen,1500\nMary-Jane O'Brien!,1520\nSam Rivera\n"
+    );
+
+    // Export players to CSV and verify clean round-trip parsing + ID-based override (no duplicates!)
+    const exportedCsv = exportPlayersToCsv(state);
+    const reParsed = parsePlayersCsv(exportedCsv);
+    assert.equal(reParsed.length, 4);
+    assert.equal(reParsed[0].name, "Mary-Jane O'Brien!");
+    assert.equal(reParsed[0].id, 'obrien-maryjane-1');
+    assert.equal(reParsed[0].rating, 1520);
+
+    // Re-importing the exported CSV with an updated rating overrides in place instead of duplicating
+    const updatedCsv = exportedCsv.replace('obrien-maryjane-1,1520', 'obrien-maryjane-1,1600');
+    state = store.addPlayersFromCsv(state, updatedCsv);
+    assert.equal(state.players.length, 4);
+    assert.equal(state.players.find((p) => p.id === 'obrien-maryjane-1')!.rating, 1600);
+    // Restore back to 1520 via explicit ID in addPlayer
+    state = store.addPlayer(state, "Mary-Jane O'Brien!", 1520, Date.now(), 'obrien-maryjane-1');
+    assert.equal(state.players.length, 4);
+    assert.equal(state.players.find((p) => p.id === 'obrien-maryjane-1')!.rating, 1520);
+
+    // CSV import with deleteMissing=true removes players not present in the CSV
+    const pruned = store.addPlayersFromCsv(
+      state,
+      "Name,ID,Elo\nMary-Jane O'Brien!,obrien-maryjane-1,1520\nSam Rivera,rivera-sam-1,1500\n",
+      Date.now(),
+      true
+    );
+    assert.deepEqual(
+      pruned.players.map((p) => p.id),
+      ['obrien-maryjane-1', 'rivera-sam-1']
+    );
 
     assert.equal(state.players.length, 4);
     assert.deepEqual(

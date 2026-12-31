@@ -2,6 +2,7 @@ import { calculateSetElo, validateSetScore } from './elo.ts';
 import {
   generatePlayerSlugId,
   mergeKnownPlayers,
+  parsePlayersCsv,
 } from '../services/storage.ts';
 import { DEFAULT_RATING } from '../types.ts';
 import type {
@@ -84,7 +85,8 @@ export function addPlayer(
   state: AppState,
   name: string,
   startingRating: number = DEFAULT_RATING,
-  now: number = Date.now()
+  now: number = Date.now(),
+  explicitId?: string
 ): AppState {
   const trimmed = name.trim();
   if (!trimmed) return state;
@@ -93,9 +95,31 @@ export function addPlayer(
       ? Math.round(startingRating)
       : DEFAULT_RATING;
 
+  const customId = explicitId?.trim();
+  if (customId) {
+    const existingIdx = state.players.findIndex((p) => p.id === customId);
+    if (existingIdx !== -1) {
+      const nextPlayers = state.players.map((p, idx) =>
+        idx === existingIdx
+          ? {
+              ...p,
+              name: trimmed,
+              rating,
+              startingRating: p.gamesPlayed === 0 ? rating : p.startingRating,
+            }
+          : p
+      );
+      return {
+        ...state,
+        players: nextPlayers,
+        knownPlayers: mergeKnownPlayers(state.knownPlayers, nextPlayers),
+      };
+    }
+  }
+
   const existingIds = getAllKnownPlayers(state).map((p) => p.id);
   const player: Player = {
-    id: generatePlayerSlugId(trimmed, existingIds),
+    id: customId || generatePlayerSlugId(trimmed, existingIds),
     name: trimmed,
     rating,
     startingRating: rating,
@@ -112,6 +136,87 @@ export function addPlayer(
   };
 
   const nextPlayers = [...state.players, player];
+  return {
+    ...state,
+    players: nextPlayers,
+    knownPlayers: mergeKnownPlayers(state.knownPlayers, nextPlayers),
+  };
+}
+
+export function addPlayersFromCsv(
+  state: AppState,
+  csvText: string,
+  now: number = Date.now(),
+  deleteMissing = false
+): AppState {
+  const entries = parsePlayersCsv(csvText);
+  if (entries.length === 0) return state;
+
+  let nextPlayers = [...state.players];
+  const usedIds = new Set(getAllKnownPlayers(state).map((p) => p.id));
+  const keptIds = new Set<string>();
+
+  for (const entry of entries) {
+    const customId = entry.id?.trim();
+    if (customId) {
+      keptIds.add(customId);
+      const existingIdx = nextPlayers.findIndex((p) => p.id === customId);
+      if (existingIdx !== -1) {
+        const prev = nextPlayers[existingIdx];
+        nextPlayers[existingIdx] = {
+          ...prev,
+          name: entry.name,
+          rating: entry.rating,
+          startingRating: prev.gamesPlayed === 0 ? entry.rating : prev.startingRating,
+        };
+        continue;
+      }
+      usedIds.add(customId);
+      nextPlayers.push({
+        id: customId,
+        name: entry.name,
+        rating: entry.rating,
+        startingRating: entry.rating,
+        active: true,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        pointsFor: 0,
+        pointsAgainst: 0,
+        lastPlayedAt: null,
+        joinedAt: now,
+        lastPlayedClockMs: null,
+        joinedClockMs: state.scaledClockMs,
+      });
+    } else {
+      const id = generatePlayerSlugId(entry.name, usedIds);
+      usedIds.add(id);
+      keptIds.add(id);
+      nextPlayers.push({
+        id,
+        name: entry.name,
+        rating: entry.rating,
+        startingRating: entry.rating,
+        active: true,
+        gamesPlayed: 0,
+        wins: 0,
+        losses: 0,
+        pointsFor: 0,
+        pointsAgainst: 0,
+        lastPlayedAt: null,
+        joinedAt: now,
+        lastPlayedClockMs: null,
+        joinedClockMs: state.scaledClockMs,
+      });
+    }
+  }
+
+  if (deleteMissing) {
+    nextPlayers = nextPlayers.filter(
+      (p) => keptIds.has(p.id) || isPlayerInActiveMatch(state, p.id)
+    );
+  }
+
   return {
     ...state,
     players: nextPlayers,
