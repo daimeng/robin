@@ -37,7 +37,10 @@ export function getEffectiveMaxWaitSeconds(
   tableCount: number
 ): number {
   if (constraints.autoMaxWait) {
-    return computeRecommendedMaxWaitSeconds(activePlayerCount, tableCount);
+    const base = computeRecommendedMaxWaitSeconds(activePlayerCount, tableCount);
+    const minAboveCooldown =
+      constraints.cooldownSeconds > 0 ? constraints.cooldownSeconds + 180 : 0;
+    return Math.max(base, minAboveCooldown);
   }
   return Math.max(0, constraints.maxWaitSeconds);
 }
@@ -57,11 +60,7 @@ export interface MatchmakingDiagnostics {
   effectiveMaxWaitSeconds: number;
   cooldownPlayerIds: string[];
   overduePlayerIds: string[];
-  lockstepFloor: number | null;
-  blockedByEloGap: number;
-  blockedByMaxRepeats: number;
   blockedByImmediateRematch: number;
-  blockedByLockstep: number;
 }
 
 /**
@@ -133,11 +132,7 @@ export function evaluateMatchups(
       effectiveMaxWaitSeconds,
       cooldownPlayerIds,
       overduePlayerIds: [...overdueSet],
-      lockstepFloor: null,
-      blockedByEloGap: 0,
-      blockedByMaxRepeats: 0,
       blockedByImmediateRematch: 0,
-      blockedByLockstep: 0,
     };
   }
 
@@ -164,16 +159,19 @@ export function evaluateMatchups(
     }
   }
 
-  // Compute virtual wait (with +90s newcomer boost) for heuristic scoring
+  // Compute wait time & individual player games-played priority (0.9^(gamesPlayed - minGames))
   const waitScoreSecById = new Map<string, number>();
   let maxWait = 1;
+  let minGames = Infinity;
   for (const p of eligible) {
+    if (p.gamesPlayed < minGames) minGames = p.gamesPlayed;
     const baseWait = actualWaitById.get(p.id) ?? 0;
     const neverPlayedBonus = p.gamesPlayed === 0 ? 90 : 0;
     const w = baseWait + neverPlayedBonus;
     waitScoreSecById.set(p.id, w);
     if (w > maxWait) maxWait = w;
   }
+  if (!Number.isFinite(minGames)) minGames = 0;
 
   const wSum = weights.waitWeight + weights.eloWeight + weights.varietyWeight || 1;
   const wWait = weights.waitWeight / wSum;
@@ -181,8 +179,6 @@ export function evaluateMatchups(
   const wVariety = weights.varietyWeight / wSum;
   const eloSigma = 160;
 
-  let blockedByEloGap = 0;
-  let blockedByMaxRepeats = 0;
   let blockedByImmediateRematch = 0;
 
   interface LegalPair {
@@ -198,17 +194,9 @@ export function evaluateMatchups(
       const b = eligible[j];
 
       const eloDiff = Math.abs(a.rating - b.rating);
-      if (constraints.maxEloGap > 0 && eloDiff > constraints.maxEloGap) {
-        blockedByEloGap++;
-        continue;
-      }
 
       const key = pairKey(a.id, b.id);
       const priorMeetings = pairCounts.get(key) ?? 0;
-      if (constraints.maxMatchupRepeats > 0 && priorMeetings >= constraints.maxMatchupRepeats) {
-        blockedByMaxRepeats++;
-        continue;
-      }
 
       const waitA = waitScoreSecById.get(a.id) ?? 0;
       const waitB = waitScoreSecById.get(b.id) ?? 0;
@@ -234,7 +222,17 @@ export function evaluateMatchups(
         varietyScore *= 0.25;
       }
 
-      const totalScore = wWait * waitScore + wElo * eloScore + wVariety * varietyScore;
+      const baseScore = wWait * waitScore + wElo * eloScore + wVariety * varietyScore;
+
+      // Built-in stacking decays (soft lockstep + individual player games-played fairness):
+      // - Individual player priority: 0.9^(gamesPlayed - minGames) averaged across the pair
+      // - Pair repeat decay: 0.85^priorMeetings so fresh matchups strongly outrank repeats without stalling tables
+      const priorityA = Math.pow(0.9, Math.max(0, a.gamesPlayed - minGames));
+      const priorityB = Math.pow(0.9, Math.max(0, b.gamesPlayed - minGames));
+      const gamesPriority = (priorityA + priorityB) / 2;
+      const repeatDecay = Math.pow(0.85, priorMeetings);
+
+      const totalScore = baseScore * gamesPriority * repeatDecay;
       const overdueCount = (overdueSet.has(a.id) ? 1 : 0) + (overdueSet.has(b.id) ? 1 : 0);
 
       const lastH2H = lastPairResult.get(key);
@@ -264,33 +262,18 @@ export function evaluateMatchups(
     }
   }
 
-  // Apply lockstep repeats constraint: allow pairs within +1 of the minimum priorMeetings across legal pairs
-  let lockstepFloor: number | null = null;
-  let blockedByLockstep = 0;
-  let filtered = legalPairs;
-
-  if (constraints.lockstepRepeats && legalPairs.length > 0) {
-    lockstepFloor = Math.min(...legalPairs.map((p) => p.suggestion.priorMeetings));
-    filtered = legalPairs.filter((p) => p.suggestion.priorMeetings <= lockstepFloor! + 1);
-    blockedByLockstep = legalPairs.length - filtered.length;
-  }
-
   // Sort: overdue players first (2 overdue > 1 overdue > 0 overdue), then by composite score
-  filtered.sort((a, b) => {
+  legalPairs.sort((a, b) => {
     if (b.overdueCount !== a.overdueCount) return b.overdueCount - a.overdueCount;
     return b.suggestion.totalScore - a.suggestion.totalScore;
   });
 
   return {
-    suggestions: filtered.map((p) => p.suggestion),
+    suggestions: legalPairs.map((p) => p.suggestion),
     effectiveMaxWaitSeconds,
     cooldownPlayerIds,
     overduePlayerIds: [...overdueSet],
-    lockstepFloor,
-    blockedByEloGap,
-    blockedByMaxRepeats,
     blockedByImmediateRematch,
-    blockedByLockstep,
   };
 }
 
@@ -309,16 +292,280 @@ export function rankCandidateMatchups(
 
 export interface ViableQueueResult {
   firstDiag: MatchmakingDiagnostics;
-  /** Non-overlapping currently viable matchups (only free, non-cooldown players; no future-wave projection) */
+  /** Non-overlapping currently viable matchups maximizing average fit % across all available players */
   viableMatches: MatchSuggestion[];
 }
 
+interface MatchObjective {
+  pairs: number;
+  overdue: number;
+  score: number;
+}
+
+function isBetterObjective(a: MatchObjective, b: MatchObjective): boolean {
+  if (a.pairs !== b.pairs) return a.pairs > b.pairs;
+  if (a.overdue !== b.overdue) return a.overdue > b.overdue;
+  return a.score > b.score + 1e-9;
+}
+
 /**
- * Builds the non-overlapping queue of currently viable matchups from available,
- * non-cooldown players right now (no future-wave simulation/projection).
+ * Finds the maximum-cardinality, maximum-average-fit disjoint matching over `candidates`.
+ * - Uses exact bitmask DP when <= 16 distinct players appear in candidate pairs (provably optimal).
+ * - Uses greedy + 2-opt/augmenting swap local search when > 16 players (fast & near-optimal).
+ */
+function solveMaxAverageFitMatching(
+  candidates: MatchSuggestion[],
+  overdueSet: Set<string>
+): MatchSuggestion[] {
+  if (candidates.length === 0) return [];
+
+  // Collect distinct players participating in at least one legal candidate pair
+  const playerIds: string[] = [];
+  const indexById = new Map<string, number>();
+  for (const s of candidates) {
+    if (!indexById.has(s.playerAId)) {
+      indexById.set(s.playerAId, playerIds.length);
+      playerIds.push(s.playerAId);
+    }
+    if (!indexById.has(s.playerBId)) {
+      indexById.set(s.playerBId, playerIds.length);
+      playerIds.push(s.playerBId);
+    }
+  }
+
+  const n = playerIds.length;
+  const edgeMap = new Map<string, MatchSuggestion>();
+  const adj: Array<Array<{ to: number; edge: MatchSuggestion; overdue: number }>> = Array.from(
+    { length: n },
+    () => []
+  );
+
+  for (const s of candidates) {
+    const u = indexById.get(s.playerAId)!;
+    const v = indexById.get(s.playerBId)!;
+    const ov = (overdueSet.has(s.playerAId) ? 1 : 0) + (overdueSet.has(s.playerBId) ? 1 : 0);
+    const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+    if (!edgeMap.has(key)) {
+      edgeMap.set(key, s);
+      adj[u].push({ to: v, edge: s, overdue: ov });
+      adj[v].push({ to: u, edge: s, overdue: ov });
+    }
+  }
+
+  const sortResult = (picked: MatchSuggestion[]): MatchSuggestion[] => {
+    return picked.slice().sort((a, b) => {
+      const ovA = (overdueSet.has(a.playerAId) ? 1 : 0) + (overdueSet.has(a.playerBId) ? 1 : 0);
+      const ovB = (overdueSet.has(b.playerAId) ? 1 : 0) + (overdueSet.has(b.playerBId) ? 1 : 0);
+      if (ovB !== ovA) return ovB - ovA;
+      return b.totalScore - a.totalScore;
+    });
+  };
+
+  // Exact bitmask DP for <= 16 players (<= 65,536 states)
+  if (n <= 16) {
+    const totalStates = 1 << n;
+    const dpPairs = new Int8Array(totalStates);
+    const dpOverdue = new Int8Array(totalStates);
+    const dpScore = new Float64Array(totalStates);
+    const dpChoice = new Int8Array(totalStates); // -1 = skip first unset, >=0 = partner index
+    dpPairs.fill(-1);
+
+    const solve = (mask: number): void => {
+      if (dpPairs[mask] !== -1) return;
+      // Find first available (unset) player
+      let first = -1;
+      for (let i = 0; i < n; i++) {
+        if ((mask & (1 << i)) === 0) {
+          first = i;
+          break;
+        }
+      }
+      if (first === -1) {
+        dpPairs[mask] = 0;
+        dpOverdue[mask] = 0;
+        dpScore[mask] = 0;
+        dpChoice[mask] = -1;
+        return;
+      }
+
+      // Option 1: Leave `first` unmatched
+      const skipMask = mask | (1 << first);
+      solve(skipMask);
+      let best: MatchObjective = {
+        pairs: dpPairs[skipMask],
+        overdue: dpOverdue[skipMask],
+        score: dpScore[skipMask],
+      };
+      let bestPartner = -1;
+
+      // Option 2: Match `first` with an unmatched legal partner
+      for (const { to, edge, overdue } of adj[first]) {
+        if ((mask & (1 << to)) !== 0) continue;
+        const nextMask = mask | (1 << first) | (1 << to);
+        solve(nextMask);
+        const cand: MatchObjective = {
+          pairs: dpPairs[nextMask] + 1,
+          overdue: dpOverdue[nextMask] + overdue,
+          score: dpScore[nextMask] + edge.totalScore,
+        };
+        if (isBetterObjective(cand, best)) {
+          best = cand;
+          bestPartner = to;
+        }
+      }
+
+      dpPairs[mask] = best.pairs;
+      dpOverdue[mask] = best.overdue;
+      dpScore[mask] = best.score;
+      dpChoice[mask] = bestPartner;
+    };
+
+    solve(0);
+
+    // Reconstruct optimal matching
+    const picked: MatchSuggestion[] = [];
+    let mask = 0;
+    while (true) {
+      let first = -1;
+      for (let i = 0; i < n; i++) {
+        if ((mask & (1 << i)) === 0) {
+          first = i;
+          break;
+        }
+      }
+      if (first === -1) break;
+      const partner = dpChoice[mask];
+      if (partner === -1) {
+        mask |= 1 << first;
+      } else {
+        const key = first < partner ? `${first}:${partner}` : `${partner}:${first}`;
+        const edge = edgeMap.get(key);
+        if (edge) picked.push(edge);
+        mask |= (1 << first) | (1 << partner);
+      }
+    }
+    return sortResult(picked);
+  }
+
+  // Scalable fallback for > 16 players: greedy init + 2-opt pairwise & 1-opt unmatched swap refinement
+  const getEdge = (u: number, v: number): MatchSuggestion | undefined =>
+    edgeMap.get(u < v ? `${u}:${v}` : `${v}:${u}`);
+  const edgeWeight = (u: number, v: number, e: MatchSuggestion): number => {
+    const ov = (overdueSet.has(playerIds[u]) ? 1 : 0) + (overdueSet.has(playerIds[v]) ? 1 : 0);
+    return ov * 10 + e.totalScore;
+  };
+
+  const mate = new Int32Array(n).fill(-1);
+  for (const s of candidates) {
+    const u = indexById.get(s.playerAId)!;
+    const v = indexById.get(s.playerBId)!;
+    if (mate[u] === -1 && mate[v] === -1) {
+      mate[u] = v;
+      mate[v] = u;
+    }
+  }
+
+  let improved = true;
+  let iter = 0;
+  while (improved && iter < 50) {
+    improved = false;
+    iter++;
+
+    // 1. Try pairing two unmatched players via a 3-edge augmenting path or swapping an unmatched player in
+    for (let u = 0; u < n; u++) {
+      if (mate[u] !== -1) continue;
+      for (const { to: v, edge: eUV } of adj[u]) {
+        const w = mate[v];
+        if (w === -1) {
+          mate[u] = v;
+          mate[v] = u;
+          improved = true;
+          break;
+        }
+        // Check if w has an unmatched neighbor x -> augmenting path u-v-w-x increases cardinality by 1!
+        let augmented = false;
+        for (const { to: x } of adj[w]) {
+          if (x !== u && mate[x] === -1) {
+            mate[u] = v;
+            mate[v] = u;
+            mate[w] = x;
+            mate[x] = w;
+            improved = true;
+            augmented = true;
+            break;
+          }
+        }
+        if (augmented) break;
+
+        // Otherwise check if replacing (v, w) with (u, v) improves weight
+        const eVW = getEdge(v, w);
+        if (eVW && edgeWeight(u, v, eUV) > edgeWeight(v, w, eVW) + 1e-9) {
+          mate[w] = -1;
+          mate[u] = v;
+          mate[v] = u;
+          improved = true;
+          break;
+        }
+      }
+    }
+
+    // 2. Try 2-opt swaps between two matched pairs (a, b) and (c, d)
+    for (let a = 0; a < n; a++) {
+      const b = mate[a];
+      if (b === -1 || a > b) continue;
+      const eAB = getEdge(a, b);
+      if (!eAB) continue;
+      const wAB = edgeWeight(a, b, eAB);
+
+      for (let c = a + 1; c < n; c++) {
+        const d = mate[c];
+        if (d === -1 || c > d || c === b || d === b) continue;
+        const eCD = getEdge(c, d);
+        if (!eCD) continue;
+        const curW = wAB + edgeWeight(c, d, eCD);
+
+        const eAC = getEdge(a, c);
+        const eBD = getEdge(b, d);
+        if (eAC && eBD && edgeWeight(a, c, eAC) + edgeWeight(b, d, eBD) > curW + 1e-9) {
+          mate[a] = c;
+          mate[c] = a;
+          mate[b] = d;
+          mate[d] = b;
+          improved = true;
+          break;
+        }
+
+        const eAD = getEdge(a, d);
+        const eBC = getEdge(b, c);
+        if (eAD && eBC && edgeWeight(a, d, eAD) + edgeWeight(b, c, eBC) > curW + 1e-9) {
+          mate[a] = d;
+          mate[d] = a;
+          mate[b] = c;
+          mate[c] = b;
+          improved = true;
+          break;
+        }
+      }
+    }
+  }
+
+  const picked: MatchSuggestion[] = [];
+  for (let u = 0; u < n; u++) {
+    const v = mate[u];
+    if (v > u) {
+      const e = getEdge(u, v);
+      if (e) picked.push(e);
+    }
+  }
+  return sortResult(picked);
+}
+
+/**
+ * Solves globally across all currently available, non-cooldown players to maximize
+ * the number of legal pairings and the average fit % across the full batch.
  *
- * Each step treats earlier picked matches as started (`in_progress`), so starting
- * the first open table leaves every remaining table and queued match identical.
+ * Once players are slotted onto a live table they leave the available batch,
+ * while the remaining batch naturally re-solves whenever tables finish or players come off cooldown.
  */
 export function buildViableMatchQueue(
   players: Player[],
@@ -330,60 +577,26 @@ export function buildViableMatchQueue(
   now: number = Date.now(),
   skipPairKey: string | null = null
 ): ViableQueueResult {
-  const simMatches: Match[] = [...matches];
-  const viableMatches: MatchSuggestion[] = [];
-  let firstDiag: MatchmakingDiagnostics | null = null;
-  let step = 0;
+  const firstDiag = evaluateMatchups(
+    players,
+    matches,
+    eventId,
+    weights,
+    constraints,
+    tableCount,
+    now
+  );
 
-  while (true) {
-    const diag = evaluateMatchups(
-      players,
-      simMatches,
-      eventId,
-      weights,
-      constraints,
-      tableCount,
-      now
-    );
-    if (firstDiag === null) {
-      firstDiag = diag;
-    }
+  const candidates =
+    skipPairKey !== null
+      ? firstDiag.suggestions.filter((s) => pairKey(s.playerAId, s.playerBId) !== skipPairKey)
+      : firstDiag.suggestions;
 
-    const candidates =
-      step === 0 && skipPairKey !== null
-        ? diag.suggestions.filter((s) => pairKey(s.playerAId, s.playerBId) !== skipPairKey)
-        : diag.suggestions;
-
-    if (candidates.length === 0) break;
-
-    const pick = candidates[0];
-    viableMatches.push(pick);
-
-    simMatches.push({
-      id: `__viable_${step}`,
-      eventId,
-      tableNumber: 0,
-      playerAId: pick.playerAId,
-      playerBId: pick.playerBId,
-      scoreA: null,
-      scoreB: null,
-      ratingBeforeA: 0,
-      ratingBeforeB: 0,
-      ratingDeltaA: 0,
-      ratingDeltaB: 0,
-      scoreMultiplier: 1,
-      startedAt: now,
-      startedClockMs: now,
-      completedAt: null,
-      status: 'in_progress',
-    });
-    step++;
-  }
+  const overdueSet = new Set(firstDiag.overduePlayerIds);
+  const viableMatches = solveMaxAverageFitMatching(candidates, overdueSet);
 
   return {
-    firstDiag:
-      firstDiag ??
-      evaluateMatchups(players, matches, eventId, weights, constraints, tableCount, now),
+    firstDiag,
     viableMatches,
   };
 }

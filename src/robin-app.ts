@@ -762,20 +762,8 @@ export class RobinApp extends LitElement {
                   ${diag.overduePlayerIds.length} overdue (&ge; ${formatWait(diag.effectiveMaxWaitSeconds)})
                 </span>`
               : nothing}
-            ${diag.lockstepFloor !== null
-              ? html`<span class="pill">Lockstep floor: ${diag.lockstepFloor} prior</span>`
-              : nothing}
-            ${diag.blockedByEloGap > 0
-              ? html`<span class="pill">${diag.blockedByEloGap} blocked by Elo gap</span>`
-              : nothing}
-            ${diag.blockedByMaxRepeats > 0
-              ? html`<span class="pill">${diag.blockedByMaxRepeats} at max repeats</span>`
-              : nothing}
             ${diag.blockedByImmediateRematch > 0
               ? html`<span class="pill">${diag.blockedByImmediateRematch} blocked as rematch</span>`
-              : nothing}
-            ${diag.blockedByLockstep > 0
-              ? html`<span class="pill">${diag.blockedByLockstep} held by lockstep</span>`
               : nothing}
           </div>
           ${queuedMatches.length === 0
@@ -819,18 +807,44 @@ export class RobinApp extends LitElement {
                     : formatWait(this.appState.constraints.cooldownSeconds)}
                 </span>
               </label>
-              <input
-                type="range"
-                min="0"
-                max="600"
-                step="30"
-                style="width: 100%; accent-color: var(--accent);"
-                .value=${String(this.appState.constraints.cooldownSeconds)}
-                @input=${(e: Event) =>
-                  this.updateConstraints({
-                    cooldownSeconds: Number((e.target as HTMLInputElement).value),
-                  })}
-              />
+              <div class="inline-control cooldown-control">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-step"
+                  aria-label="Decrease cooldown by 30 seconds"
+                  ?disabled=${this.appState.constraints.cooldownSeconds <= 0}
+                  @click=${() =>
+                    this.updateConstraints({
+                      cooldownSeconds: Math.max(0, this.appState.constraints.cooldownSeconds - 30),
+                    })}
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="600"
+                  step="30"
+                  class="cooldown-range"
+                  .value=${String(this.appState.constraints.cooldownSeconds)}
+                  @input=${(e: Event) =>
+                    this.updateConstraints({
+                      cooldownSeconds: Number((e.target as HTMLInputElement).value),
+                    })}
+                />
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-step"
+                  aria-label="Increase cooldown by 30 seconds"
+                  ?disabled=${this.appState.constraints.cooldownSeconds >= 600}
+                  @click=${() =>
+                    this.updateConstraints({
+                      cooldownSeconds: Math.min(600, this.appState.constraints.cooldownSeconds + 30),
+                    })}
+                >
+                  +
+                </button>
+              </div>
             </div>
 
             <div class="form-field">
@@ -871,21 +885,6 @@ export class RobinApp extends LitElement {
               </div>
             </div>
 
-            <div class="form-field">
-              <label>Max Elo Gap (0 = unlimited)</label>
-              <input
-                type="number"
-                min="0"
-                max="3000"
-                step="50"
-                .value=${String(this.appState.constraints.maxEloGap)}
-                @input=${(e: Event) =>
-                  this.updateConstraints({
-                    maxEloGap: Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
-                  })}
-              />
-            </div>
-
             <div class="form-field" style="justify-content: center;">
               <label class="checkbox-row">
                 <input
@@ -901,41 +900,6 @@ export class RobinApp extends LitElement {
               <span class="muted small">
                 Exponentially scale Elo by set point difference (tight 11-9 sets move less than
                 11-6).
-              </span>
-            </div>
-
-            <div class="form-field">
-              <label>Max Meetings / Pair (0 = unlimited)</label>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                step="1"
-                .value=${String(this.appState.constraints.maxMatchupRepeats)}
-                @input=${(e: Event) =>
-                  this.updateConstraints({
-                    maxMatchupRepeats: Math.max(
-                      0,
-                      Number((e.target as HTMLInputElement).value) || 0
-                    ),
-                  })}
-              />
-            </div>
-
-            <div class="form-field" style="justify-content: center;">
-              <label class="checkbox-row">
-                <input
-                  type="checkbox"
-                  .checked=${this.appState.constraints.lockstepRepeats}
-                  @change=${(e: Event) =>
-                    this.updateConstraints({
-                      lockstepRepeats: (e.target as HTMLInputElement).checked,
-                    })}
-                />
-                <span>Lockstep repeats</span>
-              </label>
-              <span class="muted small">
-                Keep repeat counts within a maximum difference of 1 across legal pairs.
               </span>
             </div>
 
@@ -2179,18 +2143,59 @@ export class RobinApp extends LitElement {
 
     .constraints-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-      gap: 0.65rem;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+
+    @media (max-width: 520px) {
+      .constraints-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .constraints-grid > * {
+      min-width: 0;
     }
 
     .inline-control {
       display: flex;
       align-items: center;
       gap: 0.4rem;
+      min-width: 0;
+      width: 100%;
     }
 
     .inline-control input[type='number'] {
+      flex: 1;
+      width: 0;
+      min-width: 0;
+    }
+
+    .cooldown-control {
+      display: grid;
+      grid-template-columns: 26px minmax(0, 1fr) 26px;
+      align-items: center;
+      gap: 0.35rem;
       width: 100%;
+      max-width: 100%;
+    }
+
+    .cooldown-range {
+      width: 100%;
+      min-width: 0;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .btn-step {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.9rem;
+      line-height: 1;
     }
 
     .select-input {

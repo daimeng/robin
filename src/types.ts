@@ -73,26 +73,17 @@ export interface MatchmakingConstraints {
   autoMaxWait: boolean;
   /** Manual max wait time in seconds when autoMaxWait is false (0 = disabled) */
   maxWaitSeconds: number;
-  /** Maximum allowed Elo difference between matched players (0 = unlimited) */
-  maxEloGap: number;
   /** Whether the 11-point set score margin exponentially scales Elo changes */
   scoreImpactEnabled: boolean;
-  /** Max times any two players can meet in the same event (0 = unlimited) */
-  maxMatchupRepeats: number;
-  /** If true, repeat counts across legal pairs stay within a max difference of 1 */
-  lockstepRepeats: boolean;
   /** If false, blocks immediate back-to-back rematches for either player */
   allowImmediateRematch: boolean;
 }
 
 export const DEFAULT_CONSTRAINTS: MatchmakingConstraints = {
-  cooldownSeconds: 180,
+  cooldownSeconds: 120,
   autoMaxWait: true,
   maxWaitSeconds: 480,
-  maxEloGap: 800,
   scoreImpactEnabled: true,
-  maxMatchupRepeats: 0,
-  lockstepRepeats: true,
   allowImmediateRematch: false,
 };
 

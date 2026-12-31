@@ -123,7 +123,7 @@ describe('Critical User Journeys', () => {
     assert.equal(state.players.find((p) => p.id === 'lee-jordan-1')!.active, false);
   });
 
-  it('Journey 4: Strict constraints (3-min cooldown, max Elo gap, lockstep repeats max-diff-1, exponential Elo)', () => {
+  it('Journey 4: Strict constraints (2-min cooldown, rematch toggle) and soft stacking decays', () => {
     // Exponential score impact: 11-9 much smaller than 11-6
     const tight = calculateSetElo(1500, 1500, 11, 9, true);
     const solid = calculateSetElo(1500, 1500, 11, 6, true);
@@ -134,18 +134,18 @@ describe('Critical User Journeys', () => {
     assert.equal(validateSetScore(13, 10).valid, false);
 
     let state = createInitialState();
-    assert.equal(state.constraints.cooldownSeconds, 180);
+    assert.equal(state.constraints.cooldownSeconds, 120);
     state = store.addPlayer(state, 'A One', 1500);
     state = store.addPlayer(state, 'B Two', 1500);
     state = store.addPlayer(state, 'C Three', 1500);
-    state = store.addPlayer(state, 'D Four', 2400); // > 800 Elo gap from 1500
+    state = store.addPlayer(state, 'D Four', 2400); // Outlier Elo: still legally matchable (no hard maxEloGap)
 
     // Complete A vs B at t = 0
     state = store.startMatch(state, 'one-a-1', 'two-b-1', 1);
     const mId = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, mId, 11, 7).state;
 
-    // Immediately after (t = 60s), A and B are on 3-minute (180s) cooldown
+    // Immediately after (t = 60s), A and B are on 2-minute (120s) cooldown; C and D can still match
     state = store.tickEventClock(state, 60_000);
     let diag = evaluateMatchups(
       state.players,
@@ -157,11 +157,11 @@ describe('Critical User Journeys', () => {
       state.scaledClockMs
     );
     assert.equal(diag.cooldownPlayerIds.length, 2);
-    assert.equal(diag.blockedByEloGap, 1); // C (1500) vs D (2400) blocked
+    assert.equal(diag.suggestions.length, 1); // C vs D is legal
 
-    // After 3-min cooldown expires (t = 180s):
+    // After 2-min cooldown expires (t = 120s):
     // With allowImmediateRematch = false (default), A-B is blocked as an immediate rematch
-    state = store.tickEventClock(state, 120_000);
+    state = store.tickEventClock(state, 60_000);
     diag = evaluateMatchups(
       state.players,
       state.matches,
@@ -172,31 +172,22 @@ describe('Critical User Journeys', () => {
       state.scaledClockMs
     );
     assert.equal(diag.cooldownPlayerIds.length, 0);
-    assert.equal(diag.blockedByEloGap, 3);
     assert.equal(diag.blockedByImmediateRematch, 1);
-    assert.equal(diag.suggestions.length, 2); // A-C and B-C only
+    assert.equal(diag.suggestions.length, 5); // 6 total pairs minus A-B rematch
 
-    // Enable allowImmediateRematch -> A-B (1 prior) is allowed within lockstep +1
+    // Auto Max Wait always stays safely above cooldownSeconds
+    assert.ok(diag.effectiveMaxWaitSeconds >= state.constraints.cooldownSeconds + 180);
+
+    // Enable allowImmediateRematch -> A-B is legal again, AND a 2nd A-B match decays softly
+    // instead of hard-stalling veterans when a newcomer joins!
     state = store.updateConstraints(state, { allowImmediateRematch: true });
-    diag = evaluateMatchups(
-      state.players,
-      state.matches,
-      state.currentEvent.id,
-      state.weights,
-      state.constraints,
-      2,
-      state.scaledClockMs
-    );
-    assert.equal(diag.blockedByImmediateRematch, 0);
-    assert.equal(diag.lockstepFloor, 0);
-    assert.equal(diag.blockedByLockstep, 0);
-
-    // Complete a 2nd A vs B match; advance past cooldown -> A-B has 2 meetings while A-C & B-C have 0 -> blocked by lockstep
     state = store.startMatch(state, 'one-a-1', 'two-b-1', 1);
     const mId2 = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, mId2, 11, 8).state;
     state = store.tickEventClock(state, 180_000);
 
+    // Add a latecomer E with 0 games played while A & B have 2 games played
+    state = store.addPlayer(state, 'E Newcomer', 1500);
     diag = evaluateMatchups(
       state.players,
       state.matches,
@@ -206,9 +197,15 @@ describe('Critical User Journeys', () => {
       2,
       state.scaledClockMs
     );
-    assert.equal(diag.lockstepFloor, 0);
-    assert.equal(diag.blockedByLockstep, 1);
-    assert.ok(diag.suggestions.every((s) => s.priorMeetings <= 1));
+    // All non-D pairs remain legal (no hard stall!) AND newcomer/0-game pairs outrank 2-prior A-B
+    const abPair = diag.suggestions.find(
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'one-a-1::two-b-1'
+    );
+    assert.ok(abPair, 'A-B should remain softly penalized rather than hard-stalled');
+    assert.ok(
+      diag.suggestions[0].totalScore > abPair.totalScore,
+      'Fresh / fewer-games matchup must outrank repeated veteran matchup'
+    );
   });
 
   it('Journey 5: New event, saved pool carry-over with Elo collapse rounding toward 1500, and backup round-trip', () => {
@@ -238,11 +235,10 @@ describe('Critical User Journeys', () => {
     assert.equal(restored.players[0].rating, 1501);
   });
 
-  it('Journey 6: maxMatchupRepeats = 0 allows unlimited repeats (both with and without lockstep)', () => {
+  it('Journey 6: Unlimited repeats are allowed when allowImmediateRematch is enabled', () => {
     let state = createInitialState();
     state = store.updateConstraints(state, {
       cooldownSeconds: 0,
-      maxMatchupRepeats: 0,
       allowImmediateRematch: true,
     });
     state = store.addPlayer(state, 'Alex Chen', 1500);
@@ -259,7 +255,6 @@ describe('Critical User Journeys', () => {
         2,
         state.scaledClockMs
       );
-      assert.equal(diag.blockedByMaxRepeats, 0);
       assert.equal(diag.suggestions.length, 1);
       assert.equal(diag.suggestions[0].priorMeetings, i);
 
@@ -278,7 +273,6 @@ describe('Critical User Journeys', () => {
       2,
       state.scaledClockMs
     );
-    assert.equal(diag4.blockedByMaxRepeats, 0);
     assert.equal(diag4.suggestions.length, 1);
     assert.equal(diag4.suggestions[0].priorMeetings, 3);
   });
@@ -407,5 +401,169 @@ describe('Critical User Journeys', () => {
       surplus.scaledClockMs
     ).viableMatches;
     assert.equal(viable.length, 2);
+  });
+
+  it('Journey 9: Global max-average-fit matching beats greedy by avoiding stranding extreme Elo players', () => {
+    // Classic greedy trap:
+    // A=1820, B=1750, C=1710, D=1400
+    // Greedy picks (B=1750, C=1710) [diff 40] first, stranding (A=1820, D=1400) [diff 420]!
+    // Global optimal picks (A=1820, B=1750) [diff 70] + (C=1710, D=1400) [diff 310] -> higher average fit!
+    let state = createInitialState();
+    state = store.updateWeights(state, { waitWeight: 0, eloWeight: 1, varietyWeight: 0 });
+    state = store.addPlayer(state, 'A High', 1820, 1000);
+    state = store.addPlayer(state, 'B Upper', 1750, 1000);
+    state = store.addPlayer(state, 'C Mid', 1710, 1000);
+    state = store.addPlayer(state, 'D Low', 1400, 1000);
+
+    const result = buildViableMatchQueue(
+      state.players,
+      state.matches,
+      state.currentEvent.id,
+      state.weights,
+      state.constraints,
+      2,
+      state.scaledClockMs
+    );
+
+    assert.equal(result.viableMatches.length, 2);
+    const pairKeys = result.viableMatches
+      .map((m) => [m.playerAId, m.playerBId].sort().join('::'))
+      .sort();
+
+    // Must pair A with B and C with D (NOT B with C + A with D)
+    assert.deepEqual(pairKeys, ['high-a-1::upper-b-1', 'low-d-1::mid-c-1']);
+
+    // Verify average fit is strictly higher than the greedy (B,C)+(A,D) pairing
+    const optAvg =
+      (result.viableMatches[0].totalScore + result.viableMatches[1].totalScore) / 2;
+    const bc = result.firstDiag.suggestions.find(
+      (s) =>
+        [s.playerAId, s.playerBId].sort().join('::') === 'mid-c-1::upper-b-1'
+    )!;
+    const ad = result.firstDiag.suggestions.find(
+      (s) =>
+        [s.playerAId, s.playerBId].sort().join('::') === 'high-a-1::low-d-1'
+    )!;
+    const greedyAvg = (bc.totalScore + ad.totalScore) / 2;
+    assert.ok(optAvg > greedyAvg, `expected optimal avg ${optAvg} > greedy avg ${greedyAvg}`);
+  });
+
+  it('Journey 10: Adding a table pulls a pair out of the queue batch; removing an open table returns them', () => {
+    let state = createInitialState(); // 2 open tables: [1, 2]
+    state = store.addPlayer(state, 'A One', 1600);
+    state = store.addPlayer(state, 'B Two', 1590);
+    state = store.addPlayer(state, 'C Three', 1550);
+    state = store.addPlayer(state, 'D Four', 1540);
+    state = store.addPlayer(state, 'E Five', 1500);
+    state = store.addPlayer(state, 'F Six', 1490);
+
+    const partition = (s: typeof state) => {
+      const open = store.getOpenTableNumbers(s);
+      const { viableMatches } = buildViableMatchQueue(
+        s.players,
+        s.matches,
+        s.currentEvent.id,
+        s.weights,
+        s.constraints,
+        store.getEventTables(s).length,
+        s.scaledClockMs
+      );
+      return {
+        onTables: viableMatches.slice(0, open.length),
+        inQueue: viableMatches.slice(open.length),
+      };
+    };
+
+    // With 2 open tables and 6 players: 2 pairs staged on tables, 1 pair in queue
+    let view = partition(state);
+    assert.equal(view.onTables.length, 2);
+    assert.equal(view.inQueue.length, 1);
+
+    // Add a 3rd table -> 3rd pair moves from queue onto Table 3 (queue becomes empty)
+    state = store.addTable(state);
+    view = partition(state);
+    assert.equal(view.onTables.length, 3);
+    assert.equal(view.inQueue.length, 0);
+
+    // Remove Table 3 -> pair returns to the queue batch
+    state = store.removeTable(state, 3);
+    view = partition(state);
+    assert.equal(view.onTables.length, 2);
+    assert.equal(view.inQueue.length, 1);
+
+    // Remove Table 1 -> now only 1 open table, 2 pairs in queue batch
+    state = store.removeTable(state, 1);
+    view = partition(state);
+    assert.equal(view.onTables.length, 1);
+    assert.equal(view.inQueue.length, 2);
+  });
+
+  it('Journey 11: Constraints and weights set to 0 are not factored in at all', () => {
+    let state = createInitialState();
+    state = store.updateConstraints(state, {
+      cooldownSeconds: 0,
+      autoMaxWait: false,
+      maxWaitSeconds: 0,
+      allowImmediateRematch: true,
+    });
+
+    // Extreme Elo gap (1000 vs 3000 = 2000 gap) + immediate post-match + long wait
+    state = store.addPlayer(state, 'Low Player', 1000, 0);
+    state = store.addPlayer(state, 'High Player', 3000, 0);
+
+    // Play 5 consecutive matches with 0 cooldown and 0 max repeats
+    for (let i = 0; i < 5; i++) {
+      state = store.startMatch(state, 'player-low-1', 'player-high-1', 1);
+      const mId = store.getActiveMatches(state)[0].id;
+      state = store.completeMatch(state, mId, 11, 5).state;
+    }
+
+    // Advance event clock by 2 hours (7200s): with maxWaitSeconds = 0, nobody is overdue
+    state = store.tickEventClock(state, 7_200_000);
+
+    const diag = evaluateMatchups(
+      state.players,
+      state.matches,
+      state.currentEvent.id,
+      state.weights,
+      state.constraints,
+      2,
+      state.scaledClockMs
+    );
+
+    assert.equal(diag.cooldownPlayerIds.length, 0, 'cooldownSeconds=0 must not put anyone on cooldown');
+    assert.equal(diag.overduePlayerIds.length, 0, 'maxWaitSeconds=0 must not mark anyone overdue');
+    assert.equal(diag.suggestions.length, 1);
+    assert.equal(diag.suggestions[0].hasOverduePlayer, false);
+
+    // Setting a heuristic weight to 0 excludes that factor completely from totalScore
+    let wState = createInitialState();
+    wState = store.updateConstraints(wState, {
+      cooldownSeconds: 0,
+      autoMaxWait: false,
+      maxWaitSeconds: 0,
+      allowImmediateRematch: true,
+    });
+    wState = store.addPlayer(wState, 'P A', 1500, 0);
+    wState = store.addPlayer(wState, 'P B', 1900, 0); // 400 Elo diff
+    wState = store.addPlayer(wState, 'P C', 1500, 0); // 0 Elo diff with A
+
+    // With eloWeight = 0 (and equal wait/variety), A-B (diff 400) and A-C (diff 0) must have identical totalScore
+    const noEloDiag = evaluateMatchups(
+      wState.players,
+      wState.matches,
+      wState.currentEvent.id,
+      { waitWeight: 0.5, eloWeight: 0, varietyWeight: 0.5 },
+      wState.constraints,
+      2,
+      wState.scaledClockMs
+    );
+    const ab = noEloDiag.suggestions.find(
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'a-p-1::b-p-1'
+    )!;
+    const ac = noEloDiag.suggestions.find(
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'a-p-1::c-p-1'
+    )!;
+    assert.equal(ab.totalScore, ac.totalScore, 'eloWeight=0 must ignore Elo differences');
   });
 });
