@@ -52,6 +52,8 @@ export class RobinApp extends LitElement {
   @state() private lastSkippedPair: string | null = null;
   @state() private confirmingUndoKey: string | null = null;
   private confirmUndoTimer?: number;
+  @state() private confirmingRemoveTable: number | null = null;
+  private confirmRemoveTableTimer?: number;
 
   // Add player form (collapsible section)
   @state() private showAddPlayer = false;
@@ -108,6 +110,9 @@ export class RobinApp extends LitElement {
     }
     if (this.confirmUndoTimer !== undefined) {
       window.clearTimeout(this.confirmUndoTimer);
+    }
+    if (this.confirmRemoveTableTimer !== undefined) {
+      window.clearTimeout(this.confirmRemoveTableTimer);
     }
   }
 
@@ -306,6 +311,28 @@ export class RobinApp extends LitElement {
 
   private addTable(): void {
     this.commitState(store.addTable(this.appState));
+  }
+
+  private clearRemoveTableConfirm(): void {
+    this.confirmingRemoveTable = null;
+    if (this.confirmRemoveTableTimer !== undefined) {
+      window.clearTimeout(this.confirmRemoveTableTimer);
+      this.confirmRemoveTableTimer = undefined;
+    }
+  }
+
+  private handleRemoveTableClick(tableNumber: number): void {
+    if (this.confirmingRemoveTable !== tableNumber) {
+      this.clearRemoveTableConfirm();
+      this.confirmingRemoveTable = tableNumber;
+      this.confirmRemoveTableTimer = window.setTimeout(() => {
+        this.confirmingRemoveTable = null;
+        this.confirmRemoveTableTimer = undefined;
+      }, 4000);
+      return;
+    }
+    this.clearRemoveTableConfirm();
+    this.removeTable(tableNumber);
   }
 
   private removeTable(tableNumber: number): void {
@@ -588,7 +615,7 @@ export class RobinApp extends LitElement {
             @click=${() => (this.activeTab = 'players')}
           >
             <span class="tab-label">Players</span>
-            <span class="tab-count mono">${this.appState.players.length}</span>
+            <span class="tab-count mono">${this.appState.players.filter((p) => p.active).length}</span>
           </button>
           <button
             class="tab ${this.activeTab === 'history' ? 'active' : ''}"
@@ -898,7 +925,7 @@ export class RobinApp extends LitElement {
               aria-expanded=${String(this.showConstraints)}
               @click=${() => (this.showConstraints = !this.showConstraints)}
             >
-              <h3>Constraints &amp; Elo Rules</h3>
+              <h3>Matchmaking Constraints</h3>
               <span class="muted small">${this.showConstraints ? '▾' : '▸'}</span>
             </button>
             ${this.showConstraints
@@ -1188,12 +1215,14 @@ export class RobinApp extends LitElement {
       return html`
         <div class="card table-card open">
           <div class="table-card-head">
-            <span class="badge">Table ${tableNumber} • Open</span>
+            <span class="badge">Table ${tableNumber}</span>
             <button
-              class="btn-x"
-              title="Remove Table ${tableNumber}"
+              class="btn-x ${this.confirmingRemoveTable === tableNumber ? 'btn-x-danger' : ''}"
+              title=${this.confirmingRemoveTable === tableNumber
+                ? `Click again to remove Table ${tableNumber}`
+                : `Remove Table ${tableNumber}`}
               aria-label="Remove Table ${tableNumber}"
-              @click=${() => this.removeTable(tableNumber)}
+              @click=${() => this.handleRemoveTableClick(tableNumber)}
             >
               ×
             </button>
@@ -1209,14 +1238,16 @@ export class RobinApp extends LitElement {
     return html`
       <div class="card table-card open">
         <div class="table-card-head">
-          <span class="badge">Table ${tableNumber} • Open</span>
+          <span class="badge">Table ${tableNumber}</span>
           <div class="table-card-head-right">
             <span class="mono muted">${Math.round(recommended.totalScore * 100)}% fit</span>
             <button
-              class="btn-x"
-              title="Remove Table ${tableNumber}"
+              class="btn-x ${this.confirmingRemoveTable === tableNumber ? 'btn-x-danger' : ''}"
+              title=${this.confirmingRemoveTable === tableNumber
+                ? `Click again to remove Table ${tableNumber}`
+                : `Remove Table ${tableNumber}`}
               aria-label="Remove Table ${tableNumber}"
-              @click=${() => this.removeTable(tableNumber)}
+              @click=${() => this.handleRemoveTableClick(tableNumber)}
             >
               ×
             </button>
@@ -1261,14 +1292,13 @@ export class RobinApp extends LitElement {
               </span>
             </span>
           </div>
-          <div class="pill-row">
-            <span class="pill pill-yellow mono">Wait ${formatWait(recommended.avgWaitSeconds)}</span>
-            ${recommended.lastPairScore
-              ? html`
+          ${recommended.lastPairScore
+            ? html`
+                <div class="pill-row">
                   <span class="pill pill-mint mono">Last: ${recommended.lastPairScore}</span>
-                `
-              : nothing}
-          </div>
+                </div>
+              `
+            : nothing}
         </div>
 
         <div class="table-card-foot table-card-foot-open">
@@ -2241,7 +2271,8 @@ export class RobinApp extends LitElement {
       cursor: pointer;
     }
 
-    .btn-x:hover {
+    .btn-x:hover,
+    .btn-x-danger {
       color: #ffffff;
       background: var(--danger);
       border-color: var(--danger);
