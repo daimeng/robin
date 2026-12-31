@@ -2,25 +2,19 @@ import { DEFAULT_CONSTRAINTS, DEFAULT_RATING, DEFAULT_WEIGHTS } from '../types.t
 import type { AppState, Player } from '../types.ts';
 
 /**
- * Generates a unique slug ID formatted like `lastname-firstname-#` (punctuation stripped).
+ * Generates a unique slug ID by normalizing and slugifying the name as-is (e.g. `alex-chen-1`).
  */
 export function generatePlayerSlugId(name: string, existingIds: Iterable<string>): string {
   const used = new Set(existingIds);
-  const tokens = name
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.toLowerCase().replace(/[^a-z0-9]/g, ''))
-    .filter(Boolean);
+  const slug = name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
 
-  let base = 'player';
-  if (tokens.length >= 2) {
-    const last = tokens[tokens.length - 1];
-    const first = tokens.slice(0, -1).join('');
-    base = `${last}-${first}`;
-  } else if (tokens.length === 1) {
-    base = tokens[0];
-  }
-
+  const base = slug || 'player';
   let n = 1;
   while (used.has(`${base}-${n}`)) {
     n++;

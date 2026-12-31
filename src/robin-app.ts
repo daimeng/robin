@@ -58,8 +58,8 @@ export class RobinApp extends LitElement {
   @state() private confirmingRemoveTable: number | null = null;
   private confirmRemoveTableTimer?: number;
 
-  // Add player form (collapsible section)
-  @state() private showAddPlayer = false;
+  // Add player form (collapsible section; null = default open before event starts)
+  @state() private showAddPlayer: boolean | null = null;
   @state() private newPlayerName = '';
   @state() private newPlayerId = '';
   @state() private newPlayerIdTouched = false;
@@ -81,8 +81,8 @@ export class RobinApp extends LitElement {
   @state() private showTestingPanel: boolean =
     typeof window === 'undefined' ? true : window.innerWidth >= 768;
 
-  // Collapsible constraints card (collapsed by default on both mobile and desktop)
-  @state() private showConstraints = false;
+  // Collapsible constraints card (null = default open before event starts)
+  @state() private showConstraints: boolean | null = null;
 
   // Google Sheets sync status
   @state() private googleSignedIn = false;
@@ -144,6 +144,18 @@ export class RobinApp extends LitElement {
 
   private get currentEventMatches(): Match[] {
     return store.getCurrentEventMatches(this.appState);
+  }
+
+  private get eventHasStarted(): boolean {
+    return this.currentEventMatches.length > 0;
+  }
+
+  private get isAddPlayerOpen(): boolean {
+    return this.showAddPlayer ?? !this.eventHasStarted;
+  }
+
+  private get isConstraintsOpen(): boolean {
+    return this.showConstraints ?? !this.eventHasStarted;
   }
 
   private get activeMatches(): Match[] {
@@ -374,6 +386,8 @@ export class RobinApp extends LitElement {
     this.commitState(store.startNewEvent(this.appState, this.newEventName));
     this.showNewEventForm = false;
     this.newEventName = '';
+    this.showAddPlayer = null;
+    this.showConstraints = null;
   }
 
   private addTable(): void {
@@ -426,6 +440,8 @@ export class RobinApp extends LitElement {
     this.scoreErrors = {};
     this.lastSkippedPair = null;
     this.showNewEventForm = false;
+    this.showAddPlayer = null;
+    this.showConstraints = null;
     this.commitState(createInitialState());
   }
 
@@ -988,27 +1004,35 @@ export class RobinApp extends LitElement {
               `}
         </div>
 
-        <div class="card">
-          <div class="section-header" style=${this.showConstraints ? '' : 'margin-bottom: 0;'}>
+        <div
+          class="card collapsible-card ${this.isConstraintsOpen ? '' : 'is-collapsed'}"
+          @click=${!this.isConstraintsOpen ? () => (this.showConstraints = true) : nothing}
+        >
+          <div class="section-header" style=${this.isConstraintsOpen ? '' : 'margin-bottom: 0;'}>
             <button
               type="button"
               class="collapse-heading"
-              aria-expanded=${String(this.showConstraints)}
-              @click=${() => (this.showConstraints = !this.showConstraints)}
+              aria-expanded=${String(this.isConstraintsOpen)}
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.showConstraints = !this.isConstraintsOpen;
+              }}
             >
               <h3>Matchmaking Constraints</h3>
-              <span class="muted small">${this.showConstraints ? '▾' : '▸'}</span>
+              <span class="muted small">${this.isConstraintsOpen ? '▾' : '▸'}</span>
             </button>
-            ${this.showConstraints
+            ${this.isConstraintsOpen
               ? html`
                   <button
                     class="btn btn-ghost btn-sm"
-                    @click=${() =>
+                    @click=${(e: Event) => {
+                      e.stopPropagation();
                       this.commitState({
                         ...this.appState,
                         weights: { ...DEFAULT_WEIGHTS },
                         constraints: { ...DEFAULT_CONSTRAINTS },
-                      })}
+                      });
+                    }}
                   >
                     Reset All
                   </button>
@@ -1016,7 +1040,7 @@ export class RobinApp extends LitElement {
               : nothing}
           </div>
 
-          ${this.showConstraints
+          ${this.isConstraintsOpen
             ? html`
           <div class="constraints-grid">
             <div class="form-field">
@@ -1478,19 +1502,25 @@ export class RobinApp extends LitElement {
 
     return html`
       <section class="section">
-        <div class="card">
-          <div class="section-header" style=${this.showAddPlayer ? '' : 'margin-bottom: 0;'}>
+        <div
+          class="card collapsible-card ${this.isAddPlayerOpen ? '' : 'is-collapsed'}"
+          @click=${!this.isAddPlayerOpen ? () => (this.showAddPlayer = true) : nothing}
+        >
+          <div class="section-header" style=${this.isAddPlayerOpen ? '' : 'margin-bottom: 0;'}>
             <button
               type="button"
               class="collapse-heading"
-              aria-expanded=${String(this.showAddPlayer)}
-              @click=${() => (this.showAddPlayer = !this.showAddPlayer)}
+              aria-expanded=${String(this.isAddPlayerOpen)}
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.showAddPlayer = !this.isAddPlayerOpen;
+              }}
             >
               <h3>Add Player</h3>
-              <span class="muted small">${this.showAddPlayer ? '▾' : '▸'}</span>
+              <span class="muted small">${this.isAddPlayerOpen ? '▾' : '▸'}</span>
             </button>
           </div>
-          ${this.showAddPlayer
+          ${this.isAddPlayerOpen
             ? html`
                 <form class="add-player-form" @submit=${this.handleAddPlayer}>
                   <input
@@ -1552,7 +1582,7 @@ export class RobinApp extends LitElement {
                 <textarea
                   class="csv-textarea"
                   rows="3"
-                  placeholder="Name, ID, Elo&#10;Alex Chen, chen-alex-1, 1580&#10;Maya Patel, patel-maya-1, 1565"
+                  placeholder="Name, ID, Elo&#10;Alex Chen, alex-chen-1, 1580&#10;Maya Patel, maya-patel-1, 1565"
                   .value=${this.csvImportText}
                   @input=${(e: Event) =>
                     this.handleCsvImportInput((e.target as HTMLTextAreaElement).value)}
@@ -2194,15 +2224,27 @@ export class RobinApp extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 0.4rem;
+      flex: 1;
       padding: 0;
       border: none;
       background: transparent;
       cursor: pointer;
       color: var(--navy);
+      text-align: left;
     }
 
     .collapse-heading h3 {
       margin: 0;
+    }
+
+    .collapsible-card.is-collapsed {
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .collapsible-card.is-collapsed:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
     }
 
     .subtitle {

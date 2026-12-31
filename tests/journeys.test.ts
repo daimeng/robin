@@ -31,35 +31,35 @@ describe('Critical User Journeys', () => {
     const reParsed = parsePlayersCsv(exportedCsv);
     assert.equal(reParsed.length, 4);
     assert.equal(reParsed[0].name, "Mary-Jane O'Brien!");
-    assert.equal(reParsed[0].id, 'obrien-maryjane-1');
+    assert.equal(reParsed[0].id, 'mary-jane-obrien-1');
     assert.equal(reParsed[0].rating, 1520);
 
     // Re-importing the exported CSV with an updated rating overrides in place instead of duplicating
-    const updatedCsv = exportedCsv.replace('obrien-maryjane-1,1520', 'obrien-maryjane-1,1600');
+    const updatedCsv = exportedCsv.replace('mary-jane-obrien-1,1520', 'mary-jane-obrien-1,1600');
     state = store.addPlayersFromCsv(state, updatedCsv);
     assert.equal(state.players.length, 4);
-    assert.equal(state.players.find((p) => p.id === 'obrien-maryjane-1')!.rating, 1600);
+    assert.equal(state.players.find((p) => p.id === 'mary-jane-obrien-1')!.rating, 1600);
     // Restore back to 1520 via explicit ID in addPlayer
-    state = store.addPlayer(state, "Mary-Jane O'Brien!", 1520, Date.now(), 'obrien-maryjane-1');
+    state = store.addPlayer(state, "Mary-Jane O'Brien!", 1520, Date.now(), 'mary-jane-obrien-1');
     assert.equal(state.players.length, 4);
-    assert.equal(state.players.find((p) => p.id === 'obrien-maryjane-1')!.rating, 1520);
+    assert.equal(state.players.find((p) => p.id === 'mary-jane-obrien-1')!.rating, 1520);
 
     // CSV import with deleteMissing=true removes players not present in the CSV
     const pruned = store.addPlayersFromCsv(
       state,
-      "Name,ID,Elo\nMary-Jane O'Brien!,obrien-maryjane-1,1520\nSam Rivera,rivera-sam-1,1500\n",
+      "Name,ID,Elo\nMary-Jane O'Brien!,mary-jane-obrien-1,1520\nSam Rivera,sam-rivera-1,1500\n",
       Date.now(),
       true
     );
     assert.deepEqual(
       pruned.players.map((p) => p.id),
-      ['obrien-maryjane-1', 'rivera-sam-1']
+      ['mary-jane-obrien-1', 'sam-rivera-1']
     );
 
     assert.equal(state.players.length, 4);
     assert.deepEqual(
       state.players.map((p) => p.id),
-      ['chen-alex-1', 'chen-alex-2', 'obrien-maryjane-1', 'rivera-sam-1']
+      ['alex-chen-1', 'alex-chen-2', 'mary-jane-obrien-1', 'sam-rivera-1']
     );
     assert.equal(state.players[3].rating, 1500);
 
@@ -112,7 +112,7 @@ describe('Critical User Journeys', () => {
     let state = createInitialState();
     state = store.addPlayer(state, 'Alex Chen', 1600);
     state = store.addPlayer(state, 'Maya Patel', 1550);
-    state = store.startMatch(state, 'chen-alex-1', 'patel-maya-1', 1);
+    state = store.startMatch(state, 'alex-chen-1', 'maya-patel-1', 1);
 
     const matchId = store.getActiveMatches(state)[0].id;
     state = store.cancelMatch(state, matchId);
@@ -132,7 +132,7 @@ describe('Critical User Journeys', () => {
     state = store.addPlayer(state, 'Maya Patel', 1500);
     state = store.addPlayer(state, 'Jordan Lee', 1500);
 
-    state = store.startMatch(state, 'chen-alex-1', 'patel-maya-1', 2);
+    state = store.startMatch(state, 'alex-chen-1', 'maya-patel-1', 2);
 
     // Cannot remove live Table 2
     state = store.removeTable(state, 2);
@@ -143,16 +143,16 @@ describe('Critical User Journeys', () => {
     assert.deepEqual(store.getEventTables(state), [2, 3]);
 
     // Cannot mark live player absent or remove them
-    state = store.markPlayerAbsent(state, 'chen-alex-1');
-    assert.equal(state.players.find((p) => p.id === 'chen-alex-1')!.active, true);
-    state = store.removePlayer(state, 'chen-alex-1');
+    state = store.markPlayerAbsent(state, 'alex-chen-1');
+    assert.equal(state.players.find((p) => p.id === 'alex-chen-1')!.active, true);
+    state = store.removePlayer(state, 'alex-chen-1');
     assert.equal(state.players.length, 3);
 
     // Toggle all players absent leaves live players active, marks idle player absent
     state = store.toggleAllPlayersActive(state, false);
-    assert.equal(state.players.find((p) => p.id === 'chen-alex-1')!.active, true);
-    assert.equal(state.players.find((p) => p.id === 'patel-maya-1')!.active, true);
-    assert.equal(state.players.find((p) => p.id === 'lee-jordan-1')!.active, false);
+    assert.equal(state.players.find((p) => p.id === 'alex-chen-1')!.active, true);
+    assert.equal(state.players.find((p) => p.id === 'maya-patel-1')!.active, true);
+    assert.equal(state.players.find((p) => p.id === 'jordan-lee-1')!.active, false);
   });
 
   it('Journey 4: Strict constraints (2-min cooldown, rematch toggle) and soft stacking decays', () => {
@@ -173,7 +173,7 @@ describe('Critical User Journeys', () => {
     state = store.addPlayer(state, 'D Four', 2400); // Outlier Elo: still legally matchable (no hard maxEloGap)
 
     // Complete A vs B at t = 0
-    state = store.startMatch(state, 'one-a-1', 'two-b-1', 1);
+    state = store.startMatch(state, 'a-one-1', 'b-two-1', 1);
     const mId = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, mId, 11, 7).state;
 
@@ -213,7 +213,7 @@ describe('Critical User Journeys', () => {
     // Enable allowImmediateRematch -> A-B is legal again, AND a 2nd A-B match decays softly
     // instead of hard-stalling veterans when a newcomer joins!
     state = store.updateConstraints(state, { allowImmediateRematch: true });
-    state = store.startMatch(state, 'one-a-1', 'two-b-1', 1);
+    state = store.startMatch(state, 'a-one-1', 'b-two-1', 1);
     const mId2 = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, mId2, 11, 8).state;
     state = store.tickEventClock(state, 180_000);
@@ -231,7 +231,7 @@ describe('Critical User Journeys', () => {
     );
     // All non-D pairs remain legal (no hard stall!) AND newcomer/0-game pairs outrank 2-prior A-B
     const abPair = diag.suggestions.find(
-      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'one-a-1::two-b-1'
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'a-one-1::b-two-1'
     );
     assert.ok(abPair, 'A-B should remain softly penalized rather than hard-stalled');
     assert.ok(
@@ -244,7 +244,7 @@ describe('Critical User Journeys', () => {
     let state = createInitialState();
     state = store.addPlayer(state, 'High Player', 1503);
     state = store.addPlayer(state, 'Low Player', 1497);
-    state = store.startMatch(state, 'player-high-1', 'player-low-1', 1, 1000);
+    state = store.startMatch(state, 'high-player-1', 'low-player-1', 1, 1000);
     const mId = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, mId, 11, 7, 2000).state;
     assert.equal(state.matches.length, 1);
@@ -304,7 +304,7 @@ describe('Critical User Journeys', () => {
       assert.equal(diag.suggestions.length, 1);
       assert.equal(diag.suggestions[0].priorMeetings, i);
 
-      state = store.startMatch(state, 'chen-alex-1', 'patel-maya-1', 1);
+      state = store.startMatch(state, 'alex-chen-1', 'maya-patel-1', 1);
       const mId = store.getActiveMatches(state)[0].id;
       state = store.completeMatch(state, mId, 11, 8).state;
     }
@@ -330,43 +330,43 @@ describe('Critical User Journeys', () => {
     state = store.addPlayer(state, 'Jordan Lee', 1500);
 
     // Match 1: Alex beats Maya 11-5
-    state = store.startMatch(state, 'chen-alex-1', 'patel-maya-1', 1, 1000);
+    state = store.startMatch(state, 'alex-chen-1', 'maya-patel-1', 1, 1000);
     const m1Id = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, m1Id, 11, 5, 2000).state;
 
-    const alexAfterM1 = state.players.find((p) => p.id === 'chen-alex-1')!.rating;
-    const mayaAfterM1 = state.players.find((p) => p.id === 'patel-maya-1')!.rating;
+    const alexAfterM1 = state.players.find((p) => p.id === 'alex-chen-1')!.rating;
+    const mayaAfterM1 = state.players.find((p) => p.id === 'maya-patel-1')!.rating;
     assert.ok(alexAfterM1 > 1500 && mayaAfterM1 < 1500);
 
     // Match 2: Alex beats Jordan 11-7
-    state = store.startMatch(state, 'chen-alex-1', 'lee-jordan-1', 1, 3000);
+    state = store.startMatch(state, 'alex-chen-1', 'jordan-lee-1', 1, 3000);
     const m2Id = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, m2Id, 11, 7, 4000).state;
 
     // Undo latest match (Match 2): should restore exact post-M1 state
     state = store.undoMatch(state, m2Id);
     assert.equal(state.matches.length, 1);
-    assert.equal(state.players.find((p) => p.id === 'chen-alex-1')!.rating, alexAfterM1);
-    assert.equal(state.players.find((p) => p.id === 'lee-jordan-1')!.rating, 1500);
-    assert.equal(state.players.find((p) => p.id === 'lee-jordan-1')!.gamesPlayed, 0);
-    assert.equal(state.players.find((p) => p.id === 'lee-jordan-1')!.lastPlayedAt, null);
+    assert.equal(state.players.find((p) => p.id === 'alex-chen-1')!.rating, alexAfterM1);
+    assert.equal(state.players.find((p) => p.id === 'jordan-lee-1')!.rating, 1500);
+    assert.equal(state.players.find((p) => p.id === 'jordan-lee-1')!.gamesPlayed, 0);
+    assert.equal(state.players.find((p) => p.id === 'jordan-lee-1')!.lastPlayedAt, null);
 
     // Re-add Match 2, then undo EARLIER Match 1 -> Match 2 should be replayed from 1500 vs 1500
-    state = store.startMatch(state, 'chen-alex-1', 'lee-jordan-1', 1, 5000);
+    state = store.startMatch(state, 'alex-chen-1', 'jordan-lee-1', 1, 5000);
     const m2bId = store.getActiveMatches(state)[0].id;
     state = store.completeMatch(state, m2bId, 11, 7, 6000).state;
 
     state = store.undoMatch(state, m1Id);
     assert.equal(state.matches.length, 1);
-    assert.equal(state.players.find((p) => p.id === 'patel-maya-1')!.rating, 1500);
-    assert.equal(state.players.find((p) => p.id === 'patel-maya-1')!.gamesPlayed, 0);
+    assert.equal(state.players.find((p) => p.id === 'maya-patel-1')!.rating, 1500);
+    assert.equal(state.players.find((p) => p.id === 'maya-patel-1')!.gamesPlayed, 0);
     const expectedM2 = calculateSetElo(1500, 1500, 11, 7, true);
     assert.equal(
-      state.players.find((p) => p.id === 'chen-alex-1')!.rating,
+      state.players.find((p) => p.id === 'alex-chen-1')!.rating,
       1500 + expectedM2.deltaA
     );
     assert.equal(
-      state.players.find((p) => p.id === 'lee-jordan-1')!.rating,
+      state.players.find((p) => p.id === 'jordan-lee-1')!.rating,
       1500 + expectedM2.deltaB
     );
   });
@@ -477,18 +477,18 @@ describe('Critical User Journeys', () => {
       .sort();
 
     // Must pair A with B and C with D (NOT B with C + A with D)
-    assert.deepEqual(pairKeys, ['high-a-1::upper-b-1', 'low-d-1::mid-c-1']);
+    assert.deepEqual(pairKeys, ['a-high-1::b-upper-1', 'c-mid-1::d-low-1']);
 
     // Verify average fit is strictly higher than the greedy (B,C)+(A,D) pairing
     const optAvg =
       (result.viableMatches[0].totalScore + result.viableMatches[1].totalScore) / 2;
     const bc = result.firstDiag.suggestions.find(
       (s) =>
-        [s.playerAId, s.playerBId].sort().join('::') === 'mid-c-1::upper-b-1'
+        [s.playerAId, s.playerBId].sort().join('::') === 'b-upper-1::c-mid-1'
     )!;
     const ad = result.firstDiag.suggestions.find(
       (s) =>
-        [s.playerAId, s.playerBId].sort().join('::') === 'high-a-1::low-d-1'
+        [s.playerAId, s.playerBId].sort().join('::') === 'a-high-1::d-low-1'
     )!;
     const greedyAvg = (bc.totalScore + ad.totalScore) / 2;
     assert.ok(optAvg > greedyAvg, `expected optimal avg ${optAvg} > greedy avg ${greedyAvg}`);
@@ -559,7 +559,7 @@ describe('Critical User Journeys', () => {
 
     // Play 5 consecutive matches with 0 cooldown and 0 max repeats
     for (let i = 0; i < 5; i++) {
-      state = store.startMatch(state, 'player-low-1', 'player-high-1', 1);
+      state = store.startMatch(state, 'low-player-1', 'high-player-1', 1);
       const mId = store.getActiveMatches(state)[0].id;
       state = store.completeMatch(state, mId, 11, 5).state;
     }
@@ -605,10 +605,10 @@ describe('Critical User Journeys', () => {
       wState.scaledClockMs
     );
     const ab = noEloDiag.suggestions.find(
-      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'a-p-1::b-p-1'
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'p-a-1::p-b-1'
     )!;
     const ac = noEloDiag.suggestions.find(
-      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'a-p-1::c-p-1'
+      (s) => [s.playerAId, s.playerBId].sort().join('::') === 'p-a-1::p-c-1'
     )!;
     assert.equal(ab.totalScore, ac.totalScore, 'eloWeight=0 must ignore Elo differences');
   });
