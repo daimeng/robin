@@ -1296,7 +1296,7 @@ export class RobinApp extends LitElement {
       </section>
 
       <section class="section two-col">
-        <div class="card">
+        <div>
           <div class="section-header">
             <h3>Matchmaking Queue</h3>
             <span class="muted">${queuedMatches.length} up next</span>
