@@ -2,7 +2,6 @@ import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getEloColor } from './engine/elo.ts';
 import { computeEventLeaderboard } from './engine/leaderboard.ts';
-import type { LeaderboardMode } from './engine/leaderboard.ts';
 import { buildViableMatchQueue } from './engine/matchmaker.ts';
 import * as store from './engine/store.ts';
 import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts';
@@ -30,13 +29,6 @@ import type {
 type ActiveTab = 'tables' | 'players' | 'history' | 'admin';
 
 const SHOW_GOOGLE_SHEETS = false;
-
-const SHOW_TESTING_PANEL =
-  import.meta.env.DEV ||
-  (typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1' ||
-      window.location.hostname === '::1'));
 
 function formatWait(seconds: number): string {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s`;
@@ -70,7 +62,6 @@ export class RobinApp extends LitElement {
   @state() private newEventName = '';
   @state() private newEventInputFocused = false;
   @state() private showLeaderboard = false;
-  @state() private leaderboardMode: LeaderboardMode = 'weighted';
 
   // Players tab carry-over collapse & CSV import
   @state() private eloCollapsePct = 50;
@@ -79,9 +70,8 @@ export class RobinApp extends LitElement {
   @state() private csvImportEntries: CsvPlayerEntry[] = [];
   @state() private csvDeleteMissing = false;
 
-  // Floating testing panel (collapsed on mobile so it doesn't block content; open on desktop)
-  @state() private showTestingPanel: boolean =
-    typeof window === 'undefined' ? true : window.innerWidth >= 768;
+  // Floating testing panel (minimized by default everywhere)
+  @state() private showTestingPanel = false;
 
   // Collapsible constraints card (null = default open before event starts)
   @state() private showConstraints: boolean | null = null;
@@ -473,14 +463,11 @@ export class RobinApp extends LitElement {
     this.commitState(store.deferPlayers(this.appState, playerAId, playerBId));
   }
 
+  private handleResetStateClick(): void {
+    this.runWithConfirm('reset-state', () => this.resetCleanState());
+  }
+
   private resetCleanState(): void {
-    if (
-      !window.confirm(
-        'Reset all players, matches, events, and settings to a clean state? This will clear local data.'
-      )
-    ) {
-      return;
-    }
     this.scoreDrafts = {};
     this.scoreErrors = {};
     this.lastSkippedPair = null;
@@ -782,8 +769,94 @@ export class RobinApp extends LitElement {
     `;
   }
 
+  private renderUndoIcon(size = 15) {
+    return html`
+      <svg
+        width=${size}
+        height=${size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        style="flex-shrink: 0; display: block;"
+      >
+        <path
+          d="M9 14L4 9L9 4"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M4 9H14.5C17.8 9 20 11.2 20 14.5C20 17.8 17.8 20 14.5 20H11"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    `;
+  }
+
+  private renderTabTablesIcon() {
+    return html`
+      <svg class="tab-icon tab-icon-table" width="38" height="38" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <!-- Wooden legs -->
+        <path d="M6.5 18.5V26.5M29.5 18.5V26.5M18 24V32.5" stroke="#8f5b28" stroke-width="2.1" stroke-linecap="round" />
+        <!-- Isometric tabletop side thickness -->
+        <path d="M3 14.5L18 22V24.5L3 17V14.5Z" fill="#3174b8" />
+        <path d="M33 14.5L18 22V24.5L33 17V14.5Z" fill="#24588f" />
+        <!-- Isometric blue tabletop surface -->
+        <path d="M18 7L33 14.5L18 22L3 14.5L18 7Z" fill="#4d9be6" stroke="#24588f" stroke-width="1.4" stroke-linejoin="round" />
+        <!-- Crisp white court border & center line -->
+        <path d="M18 8.7L30.2 14.5L18 20.3L5.8 14.5L18 8.7Z" stroke="#ffffff" stroke-width="0.95" opacity="0.88" />
+        <path d="M11.9 11.6L24.1 17.4" stroke="#ffffff" stroke-width="1.1" opacity="0.92" />
+        <!-- Isometric net across center -->
+        <path d="M10.5 18.25L25.5 10.75V7.5L10.5 15V18.25Z" fill="#2c3a4b" opacity="0.82" />
+        <path d="M10.5 15L25.5 7.5" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" />
+        <path d="M10.5 15V18.5M25.5 7.5V11" stroke="#2c3a4b" stroke-width="1.7" stroke-linecap="round" />
+        <!-- Orange ping-pong ball -->
+        <circle cx="24" cy="5.2" r="2.4" fill="#f7a05b" stroke="#c4682d" stroke-width="1.1" />
+      </svg>
+    `;
+  }
+
+  private renderTabPlayersIcon() {
+    return html`
+      <svg class="tab-icon" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <!-- Back player (lavender) -->
+        <circle cx="21.5" cy="10.5" r="4.2" fill="#f6d5b8" stroke="#6f5ca3" stroke-width="1.5" />
+        <path d="M15 24.5C15.4 19.8 18 17 21.5 17C25 17 27.6 19.8 28 24.5H15Z" fill="#8f7cc4" stroke="#5a488c" stroke-width="1.5" stroke-linejoin="round" />
+        <!-- Front player (mint) -->
+        <circle cx="12" cy="11.5" r="4.8" fill="#ffe2c6" stroke="#277557" stroke-width="1.6" />
+        <path d="M4.2 26.5C4.7 21.1 7.8 18 12 18C16.2 18 19.3 21.1 19.8 26.5H4.2Z" fill="#46b388" stroke="#277557" stroke-width="1.6" stroke-linejoin="round" />
+        <!-- Small collar accent -->
+        <path d="M10.2 18.4L12 20.8L13.8 18.4" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    `;
+  }
+
+  private renderTabHistoryIcon() {
+    return html`
+      <svg class="tab-icon" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <!-- Peach clipboard -->
+        <rect x="4.5" y="6.5" width="18" height="21.5" rx="3" fill="#f7b267" stroke="#b36522" stroke-width="1.5" />
+        <!-- White scorecard -->
+        <rect x="7" y="9.5" width="13" height="16" rx="1.5" fill="#ffffff" />
+        <!-- Top clip -->
+        <rect x="9.5" y="4" width="8" height="4" rx="1.5" fill="#ffd97d" stroke="#b36522" stroke-width="1.4" />
+        <!-- Score lines -->
+        <path d="M9.5 13.5H16.5" stroke="#46b388" stroke-width="2" stroke-linecap="round" />
+        <path d="M9.5 17.5H15" stroke="#e06c92" stroke-width="2" stroke-linecap="round" />
+        <path d="M9.5 21.5H13.5" stroke="#4d9be6" stroke-width="2" stroke-linecap="round" />
+        <!-- Clock badge in bottom-right -->
+        <circle cx="22.5" cy="21.5" r="5.5" fill="#eaf4fd" stroke="#3b7bbd" stroke-width="1.6" />
+        <path d="M22.5 18.7V21.5L24.6 22.8" stroke="#3b7bbd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    `;
+  }
+
   override render() {
-    const leaderboard = computeEventLeaderboard(this.appState.players, this.leaderboardMode);
+    const leaderboard = computeEventLeaderboard(this.appState.players);
     const leader = leaderboard[0];
 
     return html`
@@ -870,6 +943,7 @@ export class RobinApp extends LitElement {
             class="tab ${this.activeTab === 'tables' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'tables')}
           >
+            ${this.renderTabTablesIcon()}
             <span class="tab-label">Tables</span>
             <span class="tab-count mono">${this.activeMatches.length}/${this.eventTables.length}</span>
           </button>
@@ -877,6 +951,7 @@ export class RobinApp extends LitElement {
             class="tab ${this.activeTab === 'players' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'players')}
           >
+            ${this.renderTabPlayersIcon()}
             <span class="tab-label">Players</span>
             <span class="tab-count mono">${this.appState.players.filter((p) => p.active).length}</span>
           </button>
@@ -884,6 +959,7 @@ export class RobinApp extends LitElement {
             class="tab ${this.activeTab === 'history' ? 'active' : ''}"
             @click=${() => (this.activeTab = 'history')}
           >
+            ${this.renderTabHistoryIcon()}
             <span class="tab-label">History</span>
             <span class="tab-count mono">
               ${this.currentEventMatches.filter((m) => m.status === 'completed').length}
@@ -909,61 +985,75 @@ export class RobinApp extends LitElement {
         </main>
       </div>
 
-      ${SHOW_TESTING_PANEL
-        ? html`
-            <aside class="testing-dock" aria-label="Testing tools">
-              ${this.showTestingPanel
-                ? html`
-                    <div class="card testing-panel">
-                      <button
-                        type="button"
-                        class="btn-x panel-close-x"
-                        title="Close testing panel"
-                        aria-label="Close testing panel"
-                        @click=${() => (this.showTestingPanel = false)}
-                      >
-                        ×
-                      </button>
-                      <div class="testing-head">
-                        <strong class="small">Testing Tools</strong>
-                      </div>
-                      <div class="testing-actions">
-                        <button
-                          class="btn btn-secondary btn-sm"
-                          title="Add 6 sample players across a wide Elo range"
-                          @click=${this.loadSamplePlayers}
-                        >
-                          Load Sample Players
-                        </button>
-                        <button
-                          class="btn btn-secondary btn-sm"
-                          title="Generate 12 random completed 11-point sets"
-                          @click=${this.loadFakeMatchHistory}
-                        >
-                          Load Fake History
-                        </button>
-                        <button
-                          class="btn btn-purple btn-sm"
-                          title="Clear all players, matches, and events"
-                          @click=${this.resetCleanState}
-                        >
-                          Reset State
-                        </button>
-                      </div>
-                    </div>
-                  `
-                : html`
-                    <button
-                      class="btn btn-secondary btn-sm testing-toggle"
-                      title="Open testing panel"
-                      @click=${() => (this.showTestingPanel = true)}
-                    >
-                      Testing
-                    </button>
-                  `}
-            </aside>
-          `
-        : nothing}
+      <aside class="testing-dock" aria-label="Testing tools">
+        ${this.showTestingPanel
+          ? html`
+              <div class="card testing-panel">
+                <button
+                  type="button"
+                  class="btn-x panel-close-x"
+                  title="Close testing panel"
+                  aria-label="Close testing panel"
+                  @click=${() => (this.showTestingPanel = false)}
+                >
+                  ×
+                </button>
+                <div class="testing-head">
+                  <strong class="small">Testing Tools</strong>
+                </div>
+                <div class="testing-actions">
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    title="Add 6 sample players across a wide Elo range"
+                    @click=${this.loadSamplePlayers}
+                  >
+                    Load Sample Players
+                  </button>
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    title="Generate 12 random completed 11-point sets"
+                    @click=${this.loadFakeMatchHistory}
+                  >
+                    Load Fake History
+                  </button>
+                  <button
+                    class="btn ${this.confirmingActionKey === 'reset-state'
+                      ? 'btn-danger'
+                      : 'btn-purple'} btn-sm"
+                    title="Clear all players, matches, and events"
+                    @click=${this.handleResetStateClick}
+                  >
+                    ${this.confirmingActionKey === 'reset-state' ? 'Confirm Reset?' : 'Reset State'}
+                  </button>
+                </div>
+              </div>
+            `
+          : html`
+              <button
+                type="button"
+                class="btn btn-secondary testing-toggle"
+                title="Testing Tools"
+                aria-label="Open testing tools"
+                @click=${() => (this.showTestingPanel = true)}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            `}
+      </aside>
     `;
   }
 
@@ -985,28 +1075,6 @@ export class RobinApp extends LitElement {
           <div class="leaderboard-title">
             ${this.renderGoldCupIcon(20)}
             <h3>Event Leaderboard</h3>
-          </div>
-          <div class="row-actions">
-            <div class="mode-toggle" role="group" aria-label="Leaderboard ranking mode">
-              <button
-                type="button"
-                class="btn btn-sm ${this.leaderboardMode === 'weighted'
-                  ? 'btn-primary'
-                  : 'btn-secondary'}"
-                @click=${() => (this.leaderboardMode = 'weighted')}
-              >
-                2/3 W-L · 1/3 Elo
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm ${this.leaderboardMode === 'elo_gain'
-                  ? 'btn-primary'
-                  : 'btn-secondary'}"
-                @click=${() => (this.leaderboardMode = 'elo_gain')}
-              >
-                Most Elo Gain
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1036,29 +1104,16 @@ export class RobinApp extends LitElement {
                         </span>
                       </div>
                       <div class="leaderboard-metrics mono">
-                        <span class="pill" title="Win-Loss rank #${entry.winRank}">
-                          ${p.wins}-${p.losses} <span class="muted">(#${entry.winRank})</span>
-                        </span>
+                        <span class="pill">${p.wins}-${p.losses}</span>
                         <span
                           class="pill ${entry.eloGain > 0
                             ? 'pill-mint'
                             : entry.eloGain < 0
                               ? 'pill-danger'
                               : ''}"
-                          title="Elo gained rank #${entry.eloGainRank}"
                         >
-                          ${eloDeltaStr} <span class="muted">(#${entry.eloGainRank})</span>
+                          ${eloDeltaStr}
                         </span>
-                        ${this.leaderboardMode === 'weighted'
-                          ? html`
-                              <span
-                                class="pill pill-yellow"
-                                title="Weighted avg rank = (2/3)*${entry.winRank} + (1/3)*${entry.eloGainRank}"
-                              >
-                                Avg ${entry.weightedRank.toFixed(2)}
-                              </span>
-                            `
-                          : nothing}
                       </div>
                     </div>
                   `;
@@ -1112,26 +1167,32 @@ export class RobinApp extends LitElement {
     );
     const autoPicks = viableMatches.slice(0, openTables.length);
     const queuedMatches = viableMatches.slice(openTables.length);
-    const stagedPlayerIds = new Set<string>();
-    for (const pick of autoPicks) {
-      stagedPlayerIds.add(pick.playerAId);
-      stagedPlayerIds.add(pick.playerBId);
+    const stagedTableByPlayerId = new Map<string, number>();
+    for (let i = 0; i < autoPicks.length; i++) {
+      const pick = autoPicks[i];
+      const tbl = openTables[i];
+      if (tbl !== undefined) {
+        stagedTableByPlayerId.set(pick.playerAId, tbl);
+        stagedTableByPlayerId.set(pick.playerBId, tbl);
+      }
     }
     const queuedOverdueCount = diag.overduePlayerIds.filter(
-      (id) => !stagedPlayerIds.has(id)
+      (id) => !stagedTableByPlayerId.has(id)
     ).length;
     const queuedBlockedRematchCount = diag.blockedRematchPairs.filter(
-      ([a, b]) => !stagedPlayerIds.has(a) && !stagedPlayerIds.has(b)
+      ([a, b]) => !stagedTableByPlayerId.has(a) && !stagedTableByPlayerId.has(b)
     ).length;
 
-    const busyPlayerIds = new Set<string>();
+    const busyTableByPlayerId = new Map<string, number>();
     for (const m of this.activeMatches) {
-      busyPlayerIds.add(m.playerAId);
-      busyPlayerIds.add(m.playerBId);
+      busyTableByPlayerId.set(m.playerAId, m.tableNumber);
+      busyTableByPlayerId.set(m.playerBId, m.tableNumber);
     }
 
-    const waitingPlayers = this.appState.players
-      .filter((p) => p.active && !busyPlayerIds.has(p.id) && !stagedPlayerIds.has(p.id))
+    const activeWaitingPlayers = this.appState.players
+      .filter(
+        (p) => p.active && !busyTableByPlayerId.has(p.id) && !stagedTableByPlayerId.has(p.id)
+      )
       .map((p) => {
         const lastPlayedRef =
           p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
@@ -1151,6 +1212,25 @@ export class RobinApp extends LitElement {
         return { player: p, waitSec, cooldownRemSec, isOverdue };
       })
       .sort((a, b) => b.waitSec - a.waitSec || b.player.rating - a.player.rating);
+
+    const absentPlayers = this.appState.players
+      .filter((p) => !p.active && !busyTableByPlayerId.has(p.id))
+      .sort((a, b) => b.rating - a.rating);
+
+    const inGamePlayers = this.appState.players
+      .filter((p) => busyTableByPlayerId.has(p.id) || stagedTableByPlayerId.has(p.id))
+      .map((p) => {
+        const liveTable = busyTableByPlayerId.get(p.id);
+        const isLive = liveTable !== undefined;
+        const tableNumber = liveTable ?? stagedTableByPlayerId.get(p.id)!;
+        return { player: p, tableNumber, isLive };
+      })
+      .sort(
+        (a, b) =>
+          a.tableNumber - b.tableNumber ||
+          Number(b.isLive) - Number(a.isLive) ||
+          b.player.rating - a.player.rating
+      );
 
     const tableNumbers = this.eventTables;
     const lastCompleted = store.getLastCompletedEventMatch(this.appState);
@@ -1174,18 +1254,21 @@ export class RobinApp extends LitElement {
           ${lastCompleted
             ? html`
                 <button
-                  class="btn ${this.confirmingActionKey === `tables:${lastCompleted.id}`
+                  class="btn btn-with-icon ${this.confirmingActionKey === `tables:${lastCompleted.id}`
                     ? 'btn-danger'
                     : 'btn-secondary'} btn-sm"
                   title="Undo last completed set and revert Elo"
                   @click=${() => this.handleUndoClick(lastCompleted.id, `tables:${lastCompleted.id}`)}
                 >
-                  ${this.confirmingActionKey === `tables:${lastCompleted.id}`
-                    ? 'Confirm Undo?'
-                    : 'Undo Last'}
-                  (${lastA?.name ?? lastCompleted.playerAId}
-                  ${lastCompleted.scoreA}-${lastCompleted.scoreB}
-                  ${lastB?.name ?? lastCompleted.playerBId})
+                  ${this.renderUndoIcon(15)}
+                  <span>
+                    ${this.confirmingActionKey === `tables:${lastCompleted.id}`
+                      ? 'Confirm Undo?'
+                      : 'Undo Last'}
+                    (${lastA?.name ?? lastCompleted.playerAId}
+                    ${lastCompleted.scoreA}-${lastCompleted.scoreB}
+                    ${lastB?.name ?? lastCompleted.playerBId})
+                  </span>
                 </button>
               `
             : nothing}
@@ -1256,13 +1339,13 @@ export class RobinApp extends LitElement {
           <hr class="divider" />
           <div class="section-header" style="margin-bottom: 0.45rem;">
             <strong class="small">Waiting Players</strong>
-            <span class="muted small">${waitingPlayers.length} waiting</span>
+            <span class="muted small">${activeWaitingPlayers.length} waiting</span>
           </div>
-          ${waitingPlayers.length === 0
+          ${activeWaitingPlayers.length === 0
             ? html`<p class="empty">No players waiting.</p>`
             : html`
                 <div class="waiting-list">
-                  ${waitingPlayers.map(
+                  ${activeWaitingPlayers.map(
                     ({ player, waitSec, cooldownRemSec, isOverdue }, idx) => html`
                       <div class="waiting-row">
                         <div class="waiting-player">
@@ -1275,32 +1358,126 @@ export class RobinApp extends LitElement {
                             (${player.rating})
                           </span>
                         </div>
-                        ${cooldownRemSec > 0
-                          ? html`
-                              <div class="waiting-actions">
+                        <div class="waiting-actions">
+                          ${cooldownRemSec > 0
+                            ? html`
                                 <span class="pill pill-warn mono">
                                   Cooldown ${formatWait(cooldownRemSec)}
                                 </span>
                                 <button
                                   type="button"
                                   class="btn btn-secondary btn-xs"
-                                  title="Skip cooldown for ${player.name}"
+                                  title="Mark ${player.name} ready now (skip cooldown)"
                                   @click=${() => this.skipPlayerCooldown(player.id)}
                                 >
-                                  Skip
+                                  Ready
                                 </button>
-                              </div>
-                            `
-                          : html`
-                              <span class="pill ${isOverdue ? 'pill-danger' : 'pill-yellow'} mono">
-                                ${isOverdue ? 'Overdue ' : ''}${formatWait(waitSec)}
-                              </span>
-                            `}
+                              `
+                            : html`
+                                <span class="pill ${isOverdue ? 'pill-danger' : 'pill-yellow'} mono">
+                                  ${isOverdue ? 'Overdue ' : ''}${formatWait(waitSec)}
+                                </span>
+                              `}
+                          <button
+                            type="button"
+                            class="btn-x"
+                            title="Mark ${player.name} absent"
+                            aria-label="Mark ${player.name} absent"
+                            @click=${() => this.togglePlayerActive(player.id)}
+                          >
+                            ${this.renderAbsentPersonIcon()}
+                          </button>
+                        </div>
                       </div>
                     `
                   )}
                 </div>
               `}
+
+          ${inGamePlayers.length > 0 || absentPlayers.length > 0
+            ? html`
+                <hr class="divider" />
+                <div class="section-header" style="margin-bottom: 0.45rem;">
+                  <strong class="small">At Tables &amp; Absent</strong>
+                  <span class="muted small">
+                    ${inGamePlayers.length > 0 ? `${inGamePlayers.length} at tables` : ''}${inGamePlayers.length >
+                      0 && absentPlayers.length > 0
+                      ? ' · '
+                      : ''}${absentPlayers.length > 0 ? `${absentPlayers.length} absent` : ''}
+                  </span>
+                </div>
+                <div class="waiting-list">
+                  ${inGamePlayers.map(({ player, tableNumber, isLive }) => {
+                    const absentKey = `ingame-absent:${tableNumber}:${player.id}`;
+                    return html`
+                      <div class="waiting-row">
+                        <div class="waiting-player">
+                          <strong>${player.name}</strong>
+                          <span
+                            class="mono elo-val small"
+                            style="color: ${getEloColor(player.rating)}"
+                          >
+                            (${player.rating})
+                          </span>
+                        </div>
+                        <div class="waiting-actions">
+                          ${isLive
+                            ? html`
+                                <span class="badge badge-live badge-live-with-dot mono">
+                                  <span class="live-dot" aria-hidden="true"></span>
+                                  Table ${tableNumber}
+                                </span>
+                              `
+                            : html`
+                                <span class="badge mono">Table ${tableNumber}</span>
+                                <button
+                                  type="button"
+                                  class="btn-x ${this.confirmingActionKey === absentKey
+                                    ? 'btn-x-danger'
+                                    : ''}"
+                                  title=${this.confirmingActionKey === absentKey
+                                    ? `Click again to mark ${player.name} absent`
+                                    : `Mark ${player.name} absent`}
+                                  aria-label="Mark ${player.name} absent"
+                                  @click=${() => this.handleMarkAbsentClick(player.id, absentKey)}
+                                >
+                                  ${this.renderAbsentPersonIcon()}
+                                </button>
+                              `}
+                        </div>
+                      </div>
+                    `;
+                  })}
+                  ${absentPlayers.map(
+                    (player) => html`
+                      <div class="waiting-row is-absent">
+                        <div class="waiting-player">
+                          <strong>${player.name}</strong>
+                          <span
+                            class="mono elo-val small"
+                            style="color: ${getEloColor(player.rating)}"
+                          >
+                            (${player.rating})
+                          </span>
+                        </div>
+                        <div class="waiting-actions">
+                          <span class="badge badge-muted">Absent</span>
+                          <button
+                            type="button"
+                            class="btn-x btn-x-present"
+                            title="Mark ${player.name} present"
+                            aria-label="Mark ${player.name} present"
+                            @click=${() => this.togglePlayerActive(player.id)}
+                          >
+                            ${this.renderPresentPersonIcon()}
+                          </button>
+                        </div>
+                      </div>
+                    `
+                  )}
+                </div>
+              `
+            : nothing}
         </div>
 
         <div
@@ -1537,8 +1714,8 @@ export class RobinApp extends LitElement {
           this.completeMatch(match.id);
         }}
       >
+        <span class="badge badge-live table-corner-badge">Table ${match.tableNumber} • Live</span>
         <div class="table-card-head">
-          <span class="badge badge-live">Table ${match.tableNumber} • Live</span>
           <span class="mono muted">${formatWait(elapsedSec)}</span>
         </div>
 
@@ -1606,6 +1783,70 @@ export class RobinApp extends LitElement {
     `;
   }
 
+  private renderAbsentPersonIcon() {
+    return html`
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle
+          cx="9.5"
+          cy="7.5"
+          r="3.6"
+          stroke="currentColor"
+          stroke-width="2"
+        />
+        <path
+          d="M3 19.5c.6-3.4 3.1-5.5 6.5-5.5s5.9 2.1 6.5 5.5"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+        <path
+          d="M16.5 10.5h5"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+        />
+      </svg>
+    `;
+  }
+
+  private renderPresentPersonIcon() {
+    return html`
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle
+          cx="9.5"
+          cy="7.5"
+          r="3.6"
+          stroke="currentColor"
+          stroke-width="2"
+        />
+        <path
+          d="M3 19.5c.6-3.4 3.1-5.5 6.5-5.5s5.9 2.1 6.5 5.5"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+        <path
+          d="M19 8v5M16.5 10.5h5"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+        />
+      </svg>
+    `;
+  }
+
   private renderOpenTableCard(tableNumber: number, recommended?: MatchSuggestion) {
     const removeBtn = html`
       <button
@@ -1626,10 +1867,9 @@ export class RobinApp extends LitElement {
     if (!recommended) {
       return html`
         <div class="card table-card open">
+          <span class="badge table-corner-badge">Table ${tableNumber}</span>
           ${removeBtn}
-          <div class="table-card-head">
-            <span class="badge">Table ${tableNumber}</span>
-          </div>
+          <div class="table-card-head"></div>
           <p class="empty">Waiting for available players...</p>
         </div>
       `;
@@ -1644,11 +1884,9 @@ export class RobinApp extends LitElement {
 
     return html`
       <div class="card table-card open">
+        <span class="badge table-corner-badge">Table ${tableNumber}</span>
         ${removeBtn}
-        <div class="table-card-head">
-          <span class="badge">Table ${tableNumber}</span>
-          <span class="mono muted">${Math.round(recommended.totalScore * 100)}% fit</span>
-        </div>
+        <div class="table-card-head"></div>
 
         <div class="recommended-match">
           <div class="open-match-players">
@@ -1671,7 +1909,7 @@ export class RobinApp extends LitElement {
                 aria-label="Mark ${pA?.name ?? 'Player A'} absent"
                 @click=${() => this.handleMarkAbsentClick(recommended.playerAId, absentAKey)}
               >
-                ×
+                ${this.renderAbsentPersonIcon()}
               </button>
             </div>
             <div class="player-score-row open-player-row">
@@ -1693,17 +1931,20 @@ export class RobinApp extends LitElement {
                 aria-label="Mark ${pB?.name ?? 'Player B'} absent"
                 @click=${() => this.handleMarkAbsentClick(recommended.playerBId, absentBKey)}
               >
-                ×
+                ${this.renderAbsentPersonIcon()}
               </button>
             </div>
           </div>
-          ${recommended.lastPairScore
-            ? html`
-                <div class="pill-row">
+          <div class="pill-row table-badges-row">
+            <span class="pill pill-lavender mono">
+              Fit ${Math.round(recommended.totalScore * 100)}%
+            </span>
+            ${recommended.lastPairScore
+              ? html`
                   <span class="pill pill-mint mono">Last: ${recommended.lastPairScore}</span>
-                </div>
-              `
-            : nothing}
+                `
+              : nothing}
+          </div>
         </div>
 
         <div class="table-card-foot table-card-foot-open">
@@ -1720,7 +1961,7 @@ export class RobinApp extends LitElement {
             type="button"
             class="btn ${this.confirmingActionKey === absentBothKey
               ? 'btn-danger'
-              : 'btn-secondary'} btn-sm"
+              : 'btn-secondary'} btn-sm btn-stacked"
             title="Mark both players absent"
             @click=${() =>
               this.handleMarkBothAbsentClick(
@@ -1729,7 +1970,9 @@ export class RobinApp extends LitElement {
                 absentBothKey
               )}
           >
-            ${this.confirmingActionKey === absentBothKey ? 'Confirm?' : 'Absent'}
+            ${this.confirmingActionKey === absentBothKey
+              ? html`<span>Confirm?</span>`
+              : html`<span>Both</span><span>Absent</span>`}
           </button>
           <button
             type="button"
@@ -1739,7 +1982,7 @@ export class RobinApp extends LitElement {
             @click=${() =>
               this.handleDeferClick(recommended.playerAId, recommended.playerBId, deferKey)}
           >
-            ${this.confirmingActionKey === deferKey ? 'Confirm?' : 'Defer'}
+            ${this.confirmingActionKey === deferKey ? 'Confirm?' : 'Skip'}
           </button>
         </div>
       </div>
@@ -2244,16 +2487,19 @@ export class RobinApp extends LitElement {
               ${lastCompleted
                 ? html`
                     <button
-                      class="btn ${this.confirmingActionKey === `history-last:${lastCompleted.id}`
+                      class="btn btn-with-icon ${this.confirmingActionKey === `history-last:${lastCompleted.id}`
                         ? 'btn-danger'
                         : 'btn-secondary'} btn-sm"
                       title="Undo most recent completed set in this event"
                       @click=${() =>
                         this.handleUndoClick(lastCompleted.id, `history-last:${lastCompleted.id}`)}
                     >
-                      ${this.confirmingActionKey === `history-last:${lastCompleted.id}`
-                        ? 'Confirm Undo?'
-                        : 'Undo Last Match'}
+                      ${this.renderUndoIcon(15)}
+                      <span>
+                        ${this.confirmingActionKey === `history-last:${lastCompleted.id}`
+                          ? 'Confirm Undo?'
+                          : 'Undo Last Match'}
+                      </span>
                     </button>
                   `
                 : nothing}
@@ -2319,15 +2565,18 @@ export class RobinApp extends LitElement {
                             ${canUndo
                               ? html`
                                   <button
-                                    class="btn ${this.confirmingActionKey === `history-row:${m.id}`
+                                    class="btn btn-with-icon ${this.confirmingActionKey === `history-row:${m.id}`
                                       ? 'btn-danger'
                                       : 'btn-ghost'} btn-sm"
                                     title="Undo this match and recalculate Elo"
                                     @click=${() => this.handleUndoClick(m.id, `history-row:${m.id}`)}
                                   >
-                                    ${this.confirmingActionKey === `history-row:${m.id}`
-                                      ? 'Confirm?'
-                                      : 'Undo'}
+                                    ${this.renderUndoIcon(14)}
+                                    <span>
+                                      ${this.confirmingActionKey === `history-row:${m.id}`
+                                        ? 'Confirm?'
+                                        : 'Undo'}
+                                    </span>
                                   </button>
                                 `
                               : html`<span class="muted small">Past event</span>`}
@@ -2769,12 +3018,6 @@ export class RobinApp extends LitElement {
       margin: 0;
     }
 
-    .mode-toggle {
-      display: inline-flex;
-      gap: 0.3rem;
-      flex-wrap: wrap;
-    }
-
     .leaderboard-list {
       display: flex;
       flex-direction: column;
@@ -2870,35 +3113,64 @@ export class RobinApp extends LitElement {
     }
 
     .tab {
+      position: relative;
+      overflow: visible;
       display: flex;
       flex-direction: row;
       align-items: center;
       justify-content: center;
-      gap: 0.35rem;
+      gap: 0.3rem;
       min-height: 46px;
       background: transparent;
       color: var(--text-muted);
       border: 1px solid transparent;
       border-radius: 6px;
-      padding: 0.4rem 0.5rem;
-      font-size: 0.96rem;
+      padding: 0.4rem 0.45rem;
+      font-size: 0.94rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
 
+    .tab-icon {
+      flex-shrink: 0;
+      display: block;
+      width: 30px;
+      height: 30px;
+      margin: -10px -2px -4px -2px;
+      filter: drop-shadow(0 2px 3px rgba(43, 52, 64, 0.16));
+      transition: transform 0.16s ease;
+    }
+
+    .tab-icon-table {
+      width: 36px;
+      height: 36px;
+      margin: -12px -2px -6px -4px;
+    }
+
+    .tab:hover .tab-icon,
+    .tab.active .tab-icon {
+      transform: translateY(-2px) scale(1.08);
+    }
+
     .tab-count {
+      position: absolute;
+      top: -8px;
+      right: 0;
+      z-index: 2;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 0.75rem;
+      font-size: 0.78rem;
       font-weight: 700;
       line-height: 1.2;
-      padding: 0.12rem 0.45rem;
+      padding: 0.12rem 0.48rem;
+      min-width: 22px;
       border-radius: 999px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
       color: var(--navy);
+      box-shadow: 0 1px 3px rgba(43, 52, 64, 0.12);
     }
 
     .tab:hover {
@@ -2913,8 +3185,8 @@ export class RobinApp extends LitElement {
     }
 
     .tab.active .tab-count {
-      background: rgba(255, 255, 255, 0.22);
-      border-color: rgba(255, 255, 255, 0.35);
+      background: var(--pink);
+      border-color: #ffffff;
       color: #ffffff;
     }
 
@@ -2957,9 +3229,10 @@ export class RobinApp extends LitElement {
 
     .table-card.open,
     .table-card.live {
+      position: relative;
       display: flex;
       flex-direction: column;
-      min-height: 220px;
+      min-height: 236px;
     }
 
     .table-card.live {
@@ -2968,27 +3241,28 @@ export class RobinApp extends LitElement {
     }
 
     .table-card.open {
-      position: relative;
       border-color: var(--border-strong);
       background: #ffffff;
     }
 
-    .table-card.open .table-card-head {
-      padding-right: 1.9rem;
+    .badge.table-corner-badge {
+      position: absolute;
+      top: 0;
+      left: 0;
+      border-top: none;
+      border-left: none;
+      border-radius: 5px 0 6px 0;
+      font-size: 0.92rem;
+      padding: 0.22rem 0.7rem;
+      line-height: 1.3;
     }
 
     .table-card-head {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      margin-bottom: 0.65rem;
-      padding-bottom: 0.45rem;
-      border-bottom: 1px dashed var(--border);
-    }
-
-    .table-card-head .badge {
-      font-size: 0.95rem;
-      padding: 0.25rem 0.65rem;
+      justify-content: flex-end;
+      min-height: 24px;
+      margin-bottom: 0.45rem;
     }
 
     .table-card-head-right {
@@ -3036,8 +3310,7 @@ export class RobinApp extends LitElement {
       justify-content: space-between;
       gap: 0.45rem;
       margin-top: auto;
-      padding-top: 0.6rem;
-      border-top: 1px dashed var(--border);
+      padding-top: 0.45rem;
     }
 
     .table-card-foot .btn {
@@ -3084,6 +3357,18 @@ export class RobinApp extends LitElement {
       color: #ffffff;
       background: var(--danger);
       border-color: var(--danger);
+    }
+
+    .btn-x-present {
+      color: var(--mint);
+      background: var(--mint-bg);
+      border-color: var(--mint-border);
+    }
+
+    .btn-x-present:hover {
+      color: #ffffff;
+      background: var(--mint);
+      border-color: var(--mint);
     }
 
     .btn-x-danger,
@@ -3156,6 +3441,12 @@ export class RobinApp extends LitElement {
 
     .open-player-row {
       min-height: 36px;
+    }
+
+    .table-badges-row {
+      min-height: 26px;
+      align-items: center;
+      margin-top: 0.35rem;
     }
 
     .matchup-names {
@@ -3355,6 +3646,11 @@ export class RobinApp extends LitElement {
       font-size: 0.88rem;
     }
 
+    .waiting-row.is-absent .waiting-player,
+    .waiting-row.is-absent .badge-muted {
+      opacity: 0.58;
+    }
+
     .waiting-player {
       display: inline-flex;
       align-items: center;
@@ -3486,6 +3782,17 @@ export class RobinApp extends LitElement {
       font-size: 0.82rem;
     }
 
+    .btn-with-icon {
+      gap: 0.35rem;
+    }
+
+    .btn-stacked {
+      flex-direction: column;
+      text-align: center;
+      line-height: 1.1;
+      font-size: 0.72rem;
+    }
+
     .btn-primary {
       background: var(--accent);
       color: #ffffff;
@@ -3591,6 +3898,33 @@ export class RobinApp extends LitElement {
       background: var(--pink);
       border-color: var(--pink);
       color: #ffffff;
+    }
+
+    .badge-live-with-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+    }
+
+    @keyframes livePulse {
+      0%,
+      100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+      50% {
+        opacity: 0.45;
+        transform: scale(0.8);
+      }
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #ffffff;
+      display: inline-block;
+      animation: livePulse 1.6s ease-in-out infinite;
     }
 
     .badge-muted {
@@ -3816,8 +4150,13 @@ export class RobinApp extends LitElement {
       gap: 0.4rem;
     }
 
-    .testing-toggle {
-      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.12);
+    .btn.testing-toggle {
+      width: 42px;
+      height: 42px;
+      min-height: 42px;
+      padding: 0;
+      border-radius: 999px;
+      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.14);
     }
 
     /* --- Progressive Enhancement: Small Tablet (>= 520px) --- */
@@ -3832,7 +4171,7 @@ export class RobinApp extends LitElement {
 
       .add-table-card {
         flex-direction: column;
-        min-height: 220px;
+        min-height: 236px;
       }
 
       .add-table-plus {
@@ -3909,9 +4248,9 @@ export class RobinApp extends LitElement {
         position: static;
         display: flex;
         flex-wrap: wrap;
-        gap: 0.4rem;
+        gap: 0.75rem;
         max-width: 960px;
-        margin: 0.4rem auto 1rem;
+        margin: 0.75rem auto 1rem;
         padding: 0 1rem;
         background: transparent;
         border-top: none;
@@ -3925,7 +4264,24 @@ export class RobinApp extends LitElement {
         background: #ffffff;
         border: 1px solid var(--border);
         border-radius: 6px;
-        padding: 0.45rem 1rem;
+        padding: 0.45rem 1rem 0.45rem 0.65rem;
+      }
+
+      .tab-count {
+        top: -9px;
+        right: -7px;
+      }
+
+      .tab-icon {
+        width: 34px;
+        height: 34px;
+        margin: -10px 0 -8px -4px;
+      }
+
+      .tab-icon-table {
+        width: 40px;
+        height: 40px;
+        margin: -13px 0 -10px -6px;
       }
 
       /* Restore multi-column data tables on desktop */
