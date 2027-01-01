@@ -81,7 +81,6 @@ export class RobinApp extends LitElement {
 
   // Players tab carry-over collapse, inline edit & CSV import
   @state() private eloCollapsePct = 50;
-  @state() private previewingCollapse = false;
   @state() private editingPlayerId: string | null = null;
   @state() private editPlayerName = '';
   @state() private editPlayerRating = '';
@@ -104,6 +103,8 @@ export class RobinApp extends LitElement {
 
   private tickTimer?: number;
   private lastTickRealMs: number = Date.now();
+  private boundPointerMove = (e: PointerEvent) => this.handlePlayerPointerMove(e);
+  private boundPointerUp = () => this.handlePlayerPointerUp();
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -129,6 +130,7 @@ export class RobinApp extends LitElement {
     if (this.confirmActionTimer !== undefined) {
       window.clearTimeout(this.confirmActionTimer);
     }
+    this.cleanupPointerDrag();
   }
 
   private commitState(next: AppState): void {
@@ -405,40 +407,43 @@ export class RobinApp extends LitElement {
     this.commitState(store.sortPlayersByElo(this.appState));
   }
 
-  private handlePlayerDragStart(e: DragEvent, playerId: string): void {
-    this.draggingPlayerId = playerId;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', playerId);
-    }
+  private cleanupPointerDrag(): void {
+    window.removeEventListener('pointermove', this.boundPointerMove);
+    window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerUp);
   }
 
-  private handlePlayerDragOver(e: DragEvent, targetId: string): void {
-    if (!this.draggingPlayerId || this.draggingPlayerId === targetId) return;
+  private handlePlayerPointerDown(e: PointerEvent, playerId: string): void {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
-    if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = 'move';
-    }
-    if (this.dragOverPlayerId !== targetId) {
+    this.draggingPlayerId = playerId;
+    this.dragOverPlayerId = playerId;
+    window.addEventListener('pointermove', this.boundPointerMove);
+    window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerUp);
+  }
+
+  private handlePlayerPointerMove(e: PointerEvent): void {
+    if (!this.draggingPlayerId) return;
+    const hit = this.shadowRoot?.elementFromPoint(e.clientX, e.clientY);
+    const row = hit?.closest('tr[data-player-id]') as HTMLElement | null;
+    const targetId = row?.dataset.playerId;
+    if (targetId && targetId !== this.dragOverPlayerId) {
       this.dragOverPlayerId = targetId;
     }
   }
 
-  private handlePlayerDrop(e: DragEvent, targetId: string): void {
-    e.preventDefault();
-    const draggedId = this.draggingPlayerId ?? e.dataTransfer?.getData('text/plain');
+  private handlePlayerPointerUp(): void {
+    const draggedId = this.draggingPlayerId;
+    const targetId = this.dragOverPlayerId;
     this.draggingPlayerId = null;
     this.dragOverPlayerId = null;
-    if (!draggedId || draggedId === targetId) return;
+    this.cleanupPointerDrag();
+    if (!draggedId || !targetId || draggedId === targetId) return;
     const next = store.reorderPlayers(this.appState, draggedId, targetId);
     if (next !== this.appState) {
       this.commitState(next);
     }
-  }
-
-  private handlePlayerDragEnd(): void {
-    this.draggingPlayerId = null;
-    this.dragOverPlayerId = null;
   }
 
   private skipPlayerCooldown(playerId: string): void {
@@ -535,18 +540,22 @@ export class RobinApp extends LitElement {
     }
   }
 
-  private runWithConfirm(confirmKey: string, action: () => void): void {
+  private runWithConfirm(confirmKey: string, action: () => void, timeoutMs = 4000): void {
     if (this.confirmingActionKey !== confirmKey) {
       this.clearActionConfirm();
       this.confirmingActionKey = confirmKey;
       this.confirmActionTimer = window.setTimeout(() => {
         this.confirmingActionKey = null;
         this.confirmActionTimer = undefined;
-      }, 4000);
+      }, timeoutMs);
       return;
     }
     this.clearActionConfirm();
     action();
+  }
+
+  private handleFoldEloClick(): void {
+    this.runWithConfirm('fold-elo', () => this.collapseCurrentPoolElo(), 6000);
   }
 
   private handleRemoveTableClick(tableNumber: number): void {
@@ -2406,32 +2415,35 @@ export class RobinApp extends LitElement {
                   this.dragOverPlayerId === p.id && this.draggingPlayerId !== p.id;
                 return html`
                   <tr
+                    data-player-id=${p.id}
                     class="${p.active ? '' : 'row-muted'} ${isDragging ? 'is-dragging' : ''} ${isDragOver
                       ? 'drag-over'
                       : ''}"
-                    draggable=${String(!isEditing)}
-                    @dragstart=${(e: DragEvent) => this.handlePlayerDragStart(e, p.id)}
-                    @dragover=${(e: DragEvent) => this.handlePlayerDragOver(e, p.id)}
-                    @drop=${(e: DragEvent) => this.handlePlayerDrop(e, p.id)}
-                    @dragend=${this.handlePlayerDragEnd}
                   >
                     <td class="mono" data-label="Rank">
-                      <span class="drag-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+                      <span
+                        class="drag-handle"
+                        title="Drag to reorder"
+                        aria-label="Drag to reorder ${p.name}"
+                        @pointerdown=${(e: PointerEvent) => this.handlePlayerPointerDown(e, p.id)}
+                      >⋮⋮</span>
                       ${idx + 1}
                     </td>
                     <td data-label="Active">
-                      <input
-                        type="checkbox"
-                        aria-label="Toggle ${p.name} active"
-                        title=${isPlaying
-                          ? 'Cannot toggle while playing'
-                          : p.active
-                            ? 'Uncheck to mark absent'
-                            : 'Check to mark active'}
-                        .checked=${p.active}
-                        ?disabled=${isPlaying}
-                        @change=${() => this.togglePlayerActive(p.id)}
-                      />
+                      <label class="checkbox-hit">
+                        <input
+                          type="checkbox"
+                          aria-label="Toggle ${p.name} active"
+                          title=${isPlaying
+                            ? 'Cannot toggle while playing'
+                            : p.active
+                              ? 'Uncheck to mark absent'
+                              : 'Check to mark active'}
+                          .checked=${p.active}
+                          ?disabled=${isPlaying}
+                          @change=${() => this.togglePlayerActive(p.id)}
+                        />
+                      </label>
                     </td>
                     <td data-label="Player">
                       ${(() => {
@@ -2494,7 +2506,7 @@ export class RobinApp extends LitElement {
                             <strong style="color: ${getEloColor(p.rating)}">
                               ${p.rating}
                             </strong>
-                            ${this.previewingCollapse &&
+                            ${this.confirmingActionKey === 'fold-elo' &&
                             this.eloCollapsePct > 0 &&
                             this.applyEloCollapse(p.rating, this.eloCollapsePct) !== p.rating
                               ? html`
@@ -2699,18 +2711,13 @@ export class RobinApp extends LitElement {
               />
               <button
                 type="button"
-                class="btn btn-secondary fold-elo-btn"
+                class="btn ${this.confirmingActionKey === 'fold-elo'
+                  ? 'btn-danger'
+                  : 'btn-secondary'} fold-elo-btn"
                 ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
-                @mouseenter=${() => (this.previewingCollapse = true)}
-                @mouseleave=${() => (this.previewingCollapse = false)}
-                @focus=${() => (this.previewingCollapse = true)}
-                @blur=${() => (this.previewingCollapse = false)}
-                @click=${() => {
-                  this.previewingCollapse = false;
-                  this.collapseCurrentPoolElo();
-                }}
+                @click=${this.handleFoldEloClick}
               >
-                Fold
+                ${this.confirmingActionKey === 'fold-elo' ? 'Confirm?' : 'Fold'}
               </button>
             </div>
           </div>
@@ -3362,8 +3369,8 @@ export class RobinApp extends LitElement {
       position: absolute;
       top: 0;
       right: 0;
-      width: 28px;
-      height: 28px;
+      width: 32px;
+      height: 32px;
       border-top: none;
       border-right: none;
       border-radius: 0 5px 0 6px;
@@ -3702,14 +3709,14 @@ export class RobinApp extends LitElement {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 26px;
-      height: 26px;
+      width: 34px;
+      height: 34px;
       padding: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
       background: var(--bg-elevated);
       color: var(--text-muted);
-      font-size: 0.95rem;
+      font-size: 1rem;
       line-height: 1;
       cursor: pointer;
     }
@@ -3840,8 +3847,8 @@ export class RobinApp extends LitElement {
     }
 
     .avatar-color-swatch {
-      width: 20px;
-      height: 20px;
+      width: 24px;
+      height: 24px;
       border-radius: 999px;
       border: 2px solid transparent;
       padding: 0;
@@ -4143,9 +4150,9 @@ export class RobinApp extends LitElement {
     }
 
     .waiting-actions .btn-xs {
-      padding: 0.2rem 0.55rem;
-      min-height: 28px;
-      font-size: 0.76rem;
+      padding: 0.25rem 0.65rem;
+      min-height: 34px;
+      font-size: 0.78rem;
     }
 
     .slider-group {
@@ -4183,9 +4190,62 @@ export class RobinApp extends LitElement {
     }
 
     input[type='checkbox'] {
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
       accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .checkbox-hit {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 36px;
+      min-height: 36px;
+      margin: -6px;
+      cursor: pointer;
+    }
+
+    input[type='range'] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      height: 34px;
+      cursor: pointer;
+      touch-action: pan-y;
+    }
+
+    input[type='range']::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border-strong);
+    }
+
+    input[type='range']::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 24px;
+      height: 24px;
+      margin-top: -9px;
+      border-radius: 999px;
+      background: var(--accent);
+      border: 2px solid #ffffff;
+      box-shadow: 0 1px 4px rgba(43, 52, 64, 0.28);
+    }
+
+    input[type='range']::-moz-range-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border-strong);
+    }
+
+    input[type='range']::-moz-range-thumb {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--accent);
+      border: 2px solid #ffffff;
+      box-shadow: 0 1px 4px rgba(43, 52, 64, 0.28);
     }
 
     input:focus {
@@ -4489,6 +4549,76 @@ export class RobinApp extends LitElement {
       display: none;
     }
 
+    .players-table tbody tr:not(.add-player-row) {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        'rank player active'
+        'rating rating status'
+        'wl pts pts'
+        'action action action';
+      gap: 0.45rem 0.5rem;
+      align-items: center;
+      padding: 0.65rem 0.7rem;
+    }
+
+    .players-table td[data-label='Rank'] {
+      grid-area: rank;
+      justify-content: flex-start;
+      padding: 0;
+    }
+
+    .players-table td[data-label='Rank']::before,
+    .players-table td[data-label='Active']::before,
+    .players-table td[data-label='Status']::before {
+      display: none;
+    }
+
+    .players-table td[data-label='Player'] {
+      grid-area: player;
+      border-bottom: none;
+      padding: 0;
+      min-width: 0;
+    }
+
+    .players-table td[data-label='Active'] {
+      grid-area: active;
+      justify-content: flex-end;
+      padding: 0;
+    }
+
+    .players-table td[data-label='Rating'] {
+      grid-area: rating;
+      justify-content: flex-start;
+      gap: 0.45rem;
+      padding-top: 0.35rem;
+      border-top: 1px dashed var(--border);
+    }
+
+    .players-table td[data-label='Status'] {
+      grid-area: status;
+      justify-content: flex-end;
+      padding-top: 0.35rem;
+      border-top: 1px dashed var(--border);
+    }
+
+    .players-table td[data-label='W - L'] {
+      grid-area: wl;
+      justify-content: flex-start;
+      gap: 0.4rem;
+    }
+
+    .players-table td[data-label='Pts'] {
+      grid-area: pts;
+      justify-content: flex-end;
+      gap: 0.4rem;
+    }
+
+    .players-table td[data-label='Action'] {
+      grid-area: action;
+      padding-top: 0.35rem;
+      border-top: 1px dashed var(--border);
+    }
+
     .row-muted {
       opacity: 0.58;
     }
@@ -4560,9 +4690,21 @@ export class RobinApp extends LitElement {
 
     .add-player-bar {
       display: grid;
-      grid-template-columns: 1fr;
-      gap: 0.45rem;
+      grid-template-columns: auto minmax(0, 1fr) 76px auto;
+      gap: 0.4rem;
       align-items: center;
+      width: 100%;
+    }
+
+    .add-player-bar .inline-edit-input {
+      grid-column: 2 / -1;
+    }
+
+    .add-player-bar .inline-edit-id {
+      grid-column: 1 / 3;
+    }
+
+    .add-player-bar .inline-edit-rating {
       width: 100%;
     }
 
@@ -4578,15 +4720,25 @@ export class RobinApp extends LitElement {
     }
 
     .drag-handle {
-      display: inline-block;
-      margin-right: 0.3rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.35rem 0.45rem;
+      margin: -0.35rem 0.1rem -0.35rem -0.35rem;
       color: var(--border-strong);
       cursor: grab;
+      touch-action: none;
       user-select: none;
+      -webkit-user-select: none;
       letter-spacing: -1px;
     }
 
-    .players-table tbody tr[draggable='true']:hover .drag-handle {
+    .drag-handle:active {
+      cursor: grabbing;
+      color: var(--accent);
+    }
+
+    .players-table tbody tr:hover .drag-handle {
       color: var(--text-muted);
     }
 
@@ -4751,6 +4903,11 @@ export class RobinApp extends LitElement {
         grid-template-columns: auto 2fr 1.4fr 88px auto;
       }
 
+      .add-player-bar .inline-edit-input,
+      .add-player-bar .inline-edit-id {
+        grid-column: auto;
+      }
+
       .add-player-plus {
         display: inline-block;
         padding: 0 0.25rem;
@@ -4876,7 +5033,8 @@ export class RobinApp extends LitElement {
         display: table-row-group;
       }
 
-      .responsive-table tr {
+      .responsive-table tr,
+      .players-table tbody tr:not(.add-player-row) {
         display: table-row;
         padding: 0;
         border: none;
@@ -4889,10 +5047,19 @@ export class RobinApp extends LitElement {
       }
 
       .responsive-table th,
-      .responsive-table td {
+      .responsive-table td,
+      .players-table td[data-label='Rank'],
+      .players-table td[data-label='Player'],
+      .players-table td[data-label='Active'],
+      .players-table td[data-label='Rating'],
+      .players-table td[data-label='Status'],
+      .players-table td[data-label='W - L'],
+      .players-table td[data-label='Pts'],
+      .players-table td[data-label='Action'] {
         display: table-cell;
         text-align: left;
         padding: 0.55rem 0.6rem;
+        border-top: none;
         border-bottom: 1px solid var(--border);
       }
 
@@ -4933,6 +5100,21 @@ export class RobinApp extends LitElement {
       .testing-dock {
         right: 1rem;
         bottom: 1rem;
+      }
+
+      .btn-x {
+        width: 28px;
+        height: 28px;
+      }
+
+      .btn-x.panel-close-x {
+        width: 28px;
+        height: 28px;
+      }
+
+      .waiting-actions .btn-xs {
+        min-height: 28px;
+        padding: 0.2rem 0.55rem;
       }
     }
   `;
