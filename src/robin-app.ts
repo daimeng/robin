@@ -69,6 +69,7 @@ export class RobinApp extends LitElement {
   @state() private dragOverPlayerId: string | null = null;
   /** Player ID whose avatar picker is currently open, or '__new__' for the inline Add Player row */
   @state() private avatarPickerTarget: string | null = null;
+  @state() private avatarPickerPos: { top: number; left: number } | null = null;
   @state() private newPlayerAvatarIcon: string | null = null;
   @state() private newPlayerAvatarColor: string | null = null;
 
@@ -224,6 +225,37 @@ export class RobinApp extends LitElement {
     if (this.avatarPickerTarget === '__new__') {
       this.avatarPickerTarget = null;
     }
+  }
+
+  private openAvatarPicker(target: string, e: Event): void {
+    e.stopPropagation();
+    if (this.avatarPickerTarget === target) {
+      this.avatarPickerTarget = null;
+      this.avatarPickerPos = null;
+      return;
+    }
+    const el = e.currentTarget as HTMLElement | null;
+    const rect = el?.getBoundingClientRect();
+    const pickerW = 228;
+    const pickerH = 260;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 700;
+    if (rect) {
+      const left = Math.max(8, Math.min(rect.left, vw - pickerW - 8));
+      const fitsBelow = rect.bottom + 8 + pickerH <= vh - 8;
+      const top = fitsBelow
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - pickerH - 6);
+      this.avatarPickerPos = { top, left };
+    } else {
+      this.avatarPickerPos = { top: 100, left: Math.max(8, (vw - pickerW) / 2) };
+    }
+    this.avatarPickerTarget = target;
+  }
+
+  private closeAvatarPicker(): void {
+    this.avatarPickerTarget = null;
+    this.avatarPickerPos = null;
   }
 
   private selectAvatarForTarget(iconId: string, colorId: string): void {
@@ -875,7 +907,7 @@ export class RobinApp extends LitElement {
   ) {
     const icon = getAvatarIconById(iconId);
     const color = getAvatarColorById(colorId);
-    const svgSize = Math.round(size * 0.68);
+    const svgSize = Math.round(size * 0.82);
     return html`
       <span
         class="player-avatar"
@@ -895,56 +927,78 @@ export class RobinApp extends LitElement {
     return this.renderAvatarBadge(icon.id, color.id, size);
   }
 
-  private renderAvatarPickerPopover(currentIconId: string, currentColorId: string) {
+  private renderAvatarPickerOverlay() {
+    if (!this.avatarPickerTarget || !this.avatarPickerPos) return nothing;
+
+    let currentIconId: string;
+    let currentColorId: string;
+    if (this.avatarPickerTarget === '__new__') {
+      const autoNext = pickDistinctAvatar(this.appState.players);
+      currentIconId = this.newPlayerAvatarIcon ?? autoNext.avatarIcon;
+      currentColorId = this.newPlayerAvatarColor ?? autoNext.avatarColor;
+    } else {
+      const player = this.appState.players.find((p) => p.id === this.avatarPickerTarget);
+      if (!player) return nothing;
+      const resolved = getPlayerAvatar(player);
+      currentIconId = resolved.icon.id;
+      currentColorId = resolved.color.id;
+    }
+
     return html`
-      <div class="avatar-picker card" @click=${(e: Event) => e.stopPropagation()}>
-        <button
-          type="button"
-          class="btn-x panel-close-x"
-          title="Close icon picker"
-          aria-label="Close icon picker"
-          @click=${() => (this.avatarPickerTarget = null)}
+      <div class="avatar-picker-backdrop" @click=${this.closeAvatarPicker}>
+        <div
+          class="avatar-picker card"
+          style="top: ${this.avatarPickerPos.top}px; left: ${this.avatarPickerPos.left}px;"
+          @click=${(e: Event) => e.stopPropagation()}
         >
-          ×
-        </button>
-        <div class="avatar-picker-title small">
-          <strong>Choose Icon &amp; Color</strong>
-        </div>
-        <div class="avatar-color-row">
-          ${AVATAR_COLORS.map(
-            (c) => html`
-              <button
-                type="button"
-                class="avatar-color-swatch ${c.id === currentColorId ? 'selected' : ''}"
-                style="background: ${c.bg}; border-color: ${c.id === currentColorId ? c.fg : c.border};"
-                title=${c.label}
-                aria-label="Color ${c.label}"
-                @click=${() => this.selectAvatarForTarget(currentIconId, c.id)}
-              ></button>
-            `
-          )}
-        </div>
-        <div class="avatar-icon-grid">
-          ${AVATAR_ICONS.map((icon) => {
-            const c = getAvatarColorById(currentColorId);
-            const active = icon.id === currentIconId;
-            return html`
-              <button
-                type="button"
-                class="avatar-icon-opt ${active ? 'selected' : ''}"
-                style=${active
-                  ? `background: ${c.bg}; color: ${c.fg}; border-color: ${c.fg};`
-                  : ''}
-                title=${icon.label}
-                aria-label="Icon ${icon.label}"
-                @click=${() => this.selectAvatarForTarget(icon.id, currentColorId)}
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                  ${unsafeSVG(icon.paths)}
-                </svg>
-              </button>
-            `;
-          })}
+          <button
+            type="button"
+            class="btn-x panel-close-x"
+            title="Close icon picker"
+            aria-label="Close icon picker"
+            @click=${this.closeAvatarPicker}
+          >
+            ×
+          </button>
+          <div class="avatar-picker-title small">
+            <strong>Choose Icon &amp; Color</strong>
+          </div>
+          <div class="avatar-color-row">
+            ${AVATAR_COLORS.map(
+              (c) => html`
+                <button
+                  type="button"
+                  class="avatar-color-swatch ${c.id === currentColorId ? 'selected' : ''}"
+                  style="background: ${c.bg}; border-color: ${c.id === currentColorId ? c.fg : c.border};"
+                  title=${c.label}
+                  aria-label="Color ${c.label}"
+                  @click=${() => this.selectAvatarForTarget(currentIconId, c.id)}
+                ></button>
+              `
+            )}
+          </div>
+          <div class="avatar-icon-grid">
+            ${AVATAR_ICONS.map((icon) => {
+              const c = getAvatarColorById(currentColorId);
+              const active = icon.id === currentIconId;
+              return html`
+                <button
+                  type="button"
+                  class="avatar-icon-opt ${active ? 'selected' : ''}"
+                  style=${active
+                    ? `background: ${c.bg}; color: ${c.fg}; border-color: ${c.fg};`
+                    : ''}
+                  title=${icon.label}
+                  aria-label="Icon ${icon.label}"
+                  @click=${() => this.selectAvatarForTarget(icon.id, currentColorId)}
+                >
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                    ${unsafeSVG(icon.paths)}
+                  </svg>
+                </button>
+              `;
+            })}
+          </div>
         </div>
       </div>
     `;
@@ -1165,6 +1219,8 @@ export class RobinApp extends LitElement {
           ${this.activeTab === 'admin' ? this.renderAdminTab() : nothing}
         </main>
       </div>
+
+      ${this.renderAvatarPickerOverlay()}
 
       <aside class="testing-dock" aria-label="Testing tools">
         ${this.showTestingPanel
@@ -2380,7 +2436,6 @@ export class RobinApp extends LitElement {
                     <td data-label="Player">
                       ${(() => {
                         const resolved = getPlayerAvatar(p);
-                        const pickerOpen = this.avatarPickerTarget === p.id;
                         return html`
                           <div class="player-cell-wrap">
                             <button
@@ -2388,10 +2443,7 @@ export class RobinApp extends LitElement {
                               class="avatar-btn"
                               title="Change icon & color for ${p.name}"
                               aria-label="Change icon for ${p.name}"
-                              @click=${(e: Event) => {
-                                e.stopPropagation();
-                                this.avatarPickerTarget = pickerOpen ? null : p.id;
-                              }}
+                              @click=${(e: Event) => this.openAvatarPicker(p.id, e)}
                             >
                               ${this.renderAvatarBadge(resolved.icon.id, resolved.color.id, 28)}
                             </button>
@@ -2417,9 +2469,6 @@ export class RobinApp extends LitElement {
                                   `}
                             </div>
                           </div>
-                          ${pickerOpen
-                            ? this.renderAvatarPickerPopover(resolved.icon.id, resolved.color.id)
-                            : nothing}
                         `;
                       })()}
                     </td>
@@ -2536,7 +2585,6 @@ export class RobinApp extends LitElement {
                     const autoNext = pickDistinctAvatar(this.appState.players);
                     const nextIcon = this.newPlayerAvatarIcon ?? autoNext.avatarIcon;
                     const nextColor = this.newPlayerAvatarColor ?? autoNext.avatarColor;
-                    const pickerOpen = this.avatarPickerTarget === '__new__';
                     return html`
                       <div class="add-player-bar">
                         <button
@@ -2544,10 +2592,7 @@ export class RobinApp extends LitElement {
                           class="avatar-btn"
                           title="Choose icon & color for new player"
                           aria-label="Choose icon for new player"
-                          @click=${(e: Event) => {
-                            e.stopPropagation();
-                            this.avatarPickerTarget = pickerOpen ? null : '__new__';
-                          }}
+                          @click=${(e: Event) => this.openAvatarPicker('__new__', e)}
                         >
                           ${this.renderAvatarBadge(nextIcon, nextColor, 30)}
                         </button>
@@ -2605,7 +2650,6 @@ export class RobinApp extends LitElement {
                           ${newIdMatchesExisting ? 'Update' : '+ Add'}
                         </button>
                       </div>
-                      ${pickerOpen ? this.renderAvatarPickerPopover(nextIcon, nextColor) : nothing}
                     `;
                   })()}
                   ${newIdMatchesExisting
@@ -3765,14 +3809,21 @@ export class RobinApp extends LitElement {
       gap: 0.28rem;
     }
 
+    .avatar-picker-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: transparent;
+    }
+
     .avatar-picker {
-      position: relative;
-      margin-top: 0.5rem;
+      position: fixed;
+      z-index: 81;
+      width: 228px;
       padding: 0.65rem 0.7rem;
       border-color: var(--border-strong);
       background: #ffffff;
-      box-shadow: 0 4px 14px rgba(43, 52, 64, 0.12);
-      max-width: 310px;
+      box-shadow: 0 8px 24px rgba(43, 52, 64, 0.18);
     }
 
     .avatar-picker-title {
@@ -3813,7 +3864,9 @@ export class RobinApp extends LitElement {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      height: 32px;
+      aspect-ratio: 1 / 1;
+      width: 100%;
+      padding: 0;
       border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--bg-elevated);
