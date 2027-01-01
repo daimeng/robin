@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { calculateSetElo, validateSetScore } from '../src/engine/elo.ts';
-import { computeEventLeaderboard } from '../src/engine/leaderboard.ts';
+import { computeEventAwards, computeEventLeaderboard } from '../src/engine/leaderboard.ts';
 import { buildViableMatchQueue, evaluateMatchups } from '../src/engine/matchmaker.ts';
 import * as store from '../src/engine/store.ts';
 import {
@@ -710,5 +710,83 @@ describe('Critical User Journeys', () => {
     const byElo = computeEventLeaderboard(players, 'elo_gain');
     assert.equal(byElo[0].player.id, 'p-upset');
     assert.equal(byElo[0].eloGain, 65);
+
+    // End-of-event awards: Top 3 podium + Most Elo Gained (+65) + Most Wins (3) + match achievements
+    const sampleMatches = [
+      {
+        id: 'm1',
+        eventId: 'evt1',
+        tableNumber: 1,
+        playerAId: 'p-three-zero',
+        playerBId: 'p-upset',
+        scoreA: 15,
+        scoreB: 13,
+        ratingBeforeA: 1500,
+        ratingBeforeB: 1300,
+        ratingDeltaA: 8,
+        ratingDeltaB: -8,
+        scoreMultiplier: 0.5,
+        startedAt: 1000,
+        completedAt: 2000,
+        status: 'completed' as const,
+      },
+      {
+        id: 'm2',
+        eventId: 'evt1',
+        tableNumber: 1,
+        playerAId: 'p-upset',
+        playerBId: 'p-three-zero',
+        scoreA: 11,
+        scoreB: 3,
+        ratingBeforeA: 1300,
+        ratingBeforeB: 1508,
+        ratingDeltaA: 35,
+        ratingDeltaB: -35,
+        scoreMultiplier: 2.0,
+        startedAt: 3000,
+        completedAt: 4000,
+        status: 'completed' as const,
+      },
+      {
+        id: 'm3',
+        eventId: 'evt1',
+        tableNumber: 1,
+        playerAId: 'p-upset',
+        playerBId: 'p-one-zero',
+        scoreA: 12,
+        scoreB: 10,
+        ratingBeforeA: 1335,
+        ratingBeforeB: 1500,
+        ratingDeltaA: 18,
+        ratingDeltaB: -18,
+        scoreMultiplier: 0.5,
+        startedAt: 5000,
+        completedAt: 6000,
+        status: 'completed' as const,
+      },
+    ];
+    const awards = computeEventAwards(players, sampleMatches);
+    assert.equal(awards.podium.length, 3);
+    assert.equal(awards.podium[0].player.id, 'p-three-zero');
+    assert.equal(awards.mostEloGained?.eloGain, 65);
+    assert.equal(awards.mostEloGained?.players[0].id, 'p-upset');
+    assert.equal(awards.mostWins?.wins, 3);
+    assert.equal(awards.mostWins?.players[0].id, 'p-three-zero');
+    assert.equal(awards.marathonSet?.totalPoints, 28);
+    assert.equal(awards.archNemesis?.players[0].id, 'p-upset');
+    assert.equal(awards.giantSlayer?.winner.id, 'p-upset');
+    assert.equal(awards.giantSlayer?.eloGap, 208);
+    assert.equal(awards.biggestBlowout?.margin, 8);
+    assert.equal(awards.hotStreak?.streak, 2);
+    assert.equal(awards.hotStreak?.players[0].id, 'p-upset');
+    assert.equal(awards.ironPaddle?.games, 4);
+    assert.equal(awards.clutchFinisher?.clutchWins, 1);
+
+    // Without sets past 11 or loser <= 3, Marathon Set and Biggest Blowout are omitted
+    const mildAwards = computeEventAwards(players, [
+      { ...sampleMatches[0], scoreA: 11, scoreB: 6 },
+    ]);
+    assert.equal(mildAwards.marathonSet, null);
+    assert.equal(mildAwards.biggestBlowout, null);
   });
 });

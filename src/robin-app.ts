@@ -10,7 +10,7 @@ import {
   pickDistinctAvatar,
 } from './engine/avatars.ts';
 import { getEloColor } from './engine/elo.ts';
-import { computeEventLeaderboard } from './engine/leaderboard.ts';
+import { computeEventAwards, computeEventLeaderboard } from './engine/leaderboard.ts';
 import { buildViableMatchQueue } from './engine/matchmaker.ts';
 import * as store from './engine/store.ts';
 import { extractSpreadsheetId, sheetsService } from './services/google-sheets.ts';
@@ -73,11 +73,12 @@ export class RobinApp extends LitElement {
   @state() private newPlayerAvatarIcon: string | null = null;
   @state() private newPlayerAvatarColor: string | null = null;
 
-  // New event modal/inline form & event leaderboard
+  // New event modal/inline form, event leaderboard & end-event splash
   @state() private showNewEventForm = false;
   @state() private newEventName = '';
   @state() private newEventInputFocused = false;
   @state() private showLeaderboard = false;
+  @state() private showEndEventSplash = false;
 
   // Players tab carry-over collapse, inline edit & CSV import
   @state() private eloCollapsePct = 50;
@@ -806,7 +807,13 @@ export class RobinApp extends LitElement {
 
   // --- Rendering ---
 
-  private renderGoldCupIcon(size = 18) {
+  private renderTrophyCupIcon(medal: 'gold' | 'silver' | 'bronze' = 'gold', size = 18) {
+    const palette =
+      medal === 'gold'
+        ? { fill: '#f4c430', stroke: '#b8860b', shine: '#fff7cc' }
+        : medal === 'silver'
+          ? { fill: '#d6dee8', stroke: '#6c7a89', shine: '#ffffff' }
+          : { fill: '#e09a60', stroke: '#94521d', shine: '#fde5cf' };
     return html`
       <svg
         class="gold-cup-icon"
@@ -818,27 +825,36 @@ export class RobinApp extends LitElement {
       >
         <path
           d="M7 4h10v5a5 5 0 0 1-10 0V4Z"
-          fill="#f4c430"
-          stroke="#b8860b"
+          fill=${palette.fill}
+          stroke=${palette.stroke}
           stroke-width="1.6"
           stroke-linejoin="round"
         />
         <path
+          d="M8.8 5.4h2v3.6c0 .8.3 1.4.8 1.9-.7-.2-2.8-.8-2.8-2.7V5.4Z"
+          fill=${palette.shine}
+          opacity="0.5"
+        />
+        <path
           d="M7 6H4.5a1.5 1.5 0 0 0-1.5 1.5v1A3.5 3.5 0 0 0 6.5 12H7M17 6h2.5A1.5 1.5 0 0 1 21 7.5v1a3.5 3.5 0 0 1-3.5 3.5H17"
-          stroke="#b8860b"
+          stroke=${palette.stroke}
           stroke-width="1.6"
           stroke-linecap="round"
         />
         <path
           d="M12 14v4M8.5 20h7M9.5 18h5l.5 2H9l.5-2Z"
-          fill="#f4c430"
-          stroke="#b8860b"
+          fill=${palette.fill}
+          stroke=${palette.stroke}
           stroke-width="1.6"
           stroke-linecap="round"
           stroke-linejoin="round"
         />
       </svg>
     `;
+  }
+
+  private renderGoldCupIcon(size = 18) {
+    return this.renderTrophyCupIcon('gold', size);
   }
 
   private renderGoldShieldIcon() {
@@ -1230,6 +1246,7 @@ export class RobinApp extends LitElement {
       </div>
 
       ${this.renderAvatarPickerOverlay()}
+      ${this.showEndEventSplash ? this.renderEndEventOverlay() : nothing}
 
       <aside class="testing-dock" aria-label="Testing tools">
         ${this.showTestingPanel
@@ -1371,6 +1388,488 @@ export class RobinApp extends LitElement {
     `;
   }
 
+  private buildAwardDisplayItems(
+    awards: ReturnType<typeof computeEventAwards>
+  ): Array<{ label: string; players: Player[]; stat: string; color: string }> {
+    const items: Array<{ label: string; players: Player[]; stat: string; color: string }> = [];
+    if (awards.mostEloGained) {
+      items.push({
+        label: 'Most Elo Gained',
+        players: awards.mostEloGained.players,
+        stat: `+${awards.mostEloGained.eloGain} Elo`,
+        color: '#2f8a67',
+      });
+    }
+    if (awards.mostWins) {
+      items.push({
+        label: 'Most Wins',
+        players: awards.mostWins.players,
+        stat: `${awards.mostWins.wins} ${awards.mostWins.wins === 1 ? 'win' : 'wins'}`,
+        color: '#3b7bbd',
+      });
+    }
+    if (awards.archNemesis) {
+      const pct = Math.round(awards.archNemesis.winRate * 100);
+      items.push({
+        label: 'Arch-Nemesis',
+        players: awards.archNemesis.players,
+        stat: `${awards.archNemesis.wins}-${awards.archNemesis.games - awards.archNemesis.wins} (${pct}%) vs ${awards.archNemesis.champion.name}`,
+        color: '#d65567',
+      });
+    }
+    if (awards.giantSlayer) {
+      items.push({
+        label: 'Giant Slayer',
+        players: [awards.giantSlayer.winner],
+        stat: `Beat ${awards.giantSlayer.opponent.name} (+${awards.giantSlayer.eloGap} Elo, ${awards.giantSlayer.score})`,
+        color: '#6f5ca3',
+      });
+    }
+    if (awards.marathonSet) {
+      items.push({
+        label: 'Marathon Set',
+        players: [awards.marathonSet.playerA, awards.marathonSet.playerB],
+        stat: `${awards.marathonSet.scoreA}-${awards.marathonSet.scoreB} (${awards.marathonSet.totalPoints} pts)`,
+        color: '#c4682d',
+      });
+    }
+    if (awards.clutchFinisher) {
+      items.push({
+        label: 'Clutch Finisher',
+        players: awards.clutchFinisher.players,
+        stat: `${awards.clutchFinisher.clutchWins} close ${awards.clutchFinisher.clutchWins === 1 ? 'win' : 'wins'}`,
+        color: '#a87414',
+      });
+    }
+    if (awards.hotStreak) {
+      items.push({
+        label: 'Hot Streak',
+        players: awards.hotStreak.players,
+        stat: `${awards.hotStreak.streak} wins in a row`,
+        color: '#e06c92',
+      });
+    }
+    if (awards.ironPaddle) {
+      items.push({
+        label: 'Iron Paddle',
+        players: awards.ironPaddle.players,
+        stat: `${awards.ironPaddle.games} ${awards.ironPaddle.games === 1 ? 'set' : 'sets'} played`,
+        color: '#4d8fd1',
+      });
+    }
+    if (awards.biggestBlowout) {
+      const [winPts, losePts] = awards.biggestBlowout.score.split('-');
+      items.push({
+        label: 'Biggest Blowout',
+        players: [awards.biggestBlowout.loser],
+        stat: `Lost ${losePts}-${winPts} to ${awards.biggestBlowout.winner.name}`,
+        color: '#d65567',
+      });
+    }
+    if (awards.pointMachine) {
+      items.push({
+        label: 'Point Machine',
+        players: awards.pointMachine.players,
+        stat: `+${awards.pointMachine.pointDiff} net pts`,
+        color: '#6f5ca3',
+      });
+    }
+    return items;
+  }
+
+  private handleSnapshotSplash(): void {
+    const awards = computeEventAwards(this.appState.players, this.currentEventMatches);
+    const awardItems = this.buildAwardDisplayItems(awards);
+    const completedCount = this.currentEventMatches.filter((m) => m.status === 'completed').length;
+    const playedCount = this.appState.players.filter((p) => p.gamesPlayed > 0).length;
+
+    const awardRowsCount = Math.ceil(awardItems.length / 2);
+    const W = 820;
+    const podiumStartY = 148;
+    const podiumRowH = 92;
+    const awardsStartY = podiumStartY + awards.podium.length * podiumRowH + 34;
+    const awardRowH = 84;
+    const H = Math.max(540, awardsStartY + awardRowsCount * awardRowH + 74);
+
+    const scale = 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = W * scale;
+    canvas.height = H * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+
+    // Soft celebratory pastel background
+    const bgGrad = ctx.createRadialGradient(W / 2, 120, 40, W / 2, H / 2, W * 0.85);
+    bgGrad.addColorStop(0, '#fffbef');
+    bgGrad.addColorStop(0.55, '#f2f8fe');
+    bgGrad.addColorStop(1, '#f7f4fe');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Confetti accents across the whole snapshot
+    const confettiColors = ['#f4c430', '#e06c92', '#4d9be6', '#46b388', '#8f7cc4', '#f7a05b'];
+    for (let i = 0; i < 36; i++) {
+      const cx = ((i * 97 + 31) % (W - 40)) + 20;
+      const cy = ((i * 131 + 23) % (H - 40)) + 20;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(((i * 37) % 180) * (Math.PI / 180));
+      ctx.fillStyle = confettiColors[i % confettiColors.length];
+      ctx.globalAlpha = 0.55;
+      ctx.fillRect(-5, -3, 10, 6);
+      ctx.restore();
+    }
+
+    // Header
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#8a6200';
+    ctx.font = '800 15px system-ui, sans-serif';
+    ctx.fillText('EVENT COMPLETE', W / 2, 46);
+    ctx.fillStyle = '#2c3a4b';
+    ctx.font = '700 34px system-ui, sans-serif';
+    ctx.fillText(this.appState.currentEvent.name, W / 2, 86);
+    ctx.fillStyle = '#626f7f';
+    ctx.font = '600 16px system-ui, sans-serif';
+    ctx.fillText(
+      `${completedCount} ${completedCount === 1 ? 'set' : 'sets'}  ·  ${playedCount} ${playedCount === 1 ? 'player' : 'players'}`,
+      W / 2,
+      114
+    );
+
+    const drawCup = (cx: number, cy: number, s: number, fill: string, stroke: string, glow: string) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(s, s);
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(-10, -4, 5, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(10, -4, 5, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-10, -11);
+      ctx.lineTo(10, -11);
+      ctx.lineTo(8, 0);
+      ctx.quadraticCurveTo(0, 7, -8, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, 4);
+      ctx.lineTo(0, 12);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.roundRect(-7, 11, 14, 4, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    // Vertically aligned podium down the middle (matching splash screen!)
+    const podiumStyles = [
+      { label: '1ST', cupFill: '#f4c430', cupStroke: '#b8860b', glow: 'rgba(244,196,48,0.75)', labelColor: '#8a6200', cupScale: 2.0, nameFont: '700 28px system-ui, sans-serif' },
+      { label: '2ND', cupFill: '#d6dee8', cupStroke: '#6c7a89', glow: 'rgba(148,163,184,0.6)', labelColor: '#52606d', cupScale: 1.55, nameFont: '700 23px system-ui, sans-serif' },
+      { label: '3RD', cupFill: '#e09a60', cupStroke: '#94521d', glow: 'rgba(224,154,96,0.6)', labelColor: '#8c4c19', cupScale: 1.38, nameFont: '700 21px system-ui, sans-serif' },
+    ];
+
+    const cupColX = W / 2 - 120;
+    const textColX = W / 2 - 54;
+
+    awards.podium.forEach((entry, idx) => {
+      const st = podiumStyles[idx];
+      const rowY = podiumStartY + idx * podiumRowH + 40;
+      const p = entry.player;
+      const avatar = getPlayerAvatar(p);
+      const eloStr = entry.eloGain >= 0 ? `+${entry.eloGain}` : `${entry.eloGain}`;
+
+      drawCup(cupColX, rowY, st.cupScale, st.cupFill, st.cupStroke, st.glow);
+
+      // Colored avatar circle
+      const avR = idx === 0 ? 15 : 12;
+      ctx.fillStyle = avatar.color.bg;
+      ctx.strokeStyle = avatar.color.border;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(textColX + 16, rowY + 2, avR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = avatar.color.fg;
+      ctx.font = '700 12px system-ui, sans-serif';
+      ctx.fillText(p.name.charAt(0).toUpperCase(), textColX + 16, rowY + 6);
+
+      // Place, name, stats
+      ctx.textAlign = 'left';
+      ctx.fillStyle = st.labelColor;
+      ctx.font = '800 13px ui-monospace, monospace';
+      ctx.fillText(st.label, textColX + 42, rowY - 14);
+
+      ctx.fillStyle = '#2c3a4b';
+      ctx.font = st.nameFont;
+      ctx.fillText(p.name, textColX + 42, rowY + 12);
+
+      ctx.fillStyle = '#626f7f';
+      ctx.font = '700 15px ui-monospace, monospace';
+      ctx.fillText(`${p.wins}-${p.losses}`, textColX + 42, rowY + 34);
+      ctx.fillStyle = entry.eloGain >= 0 ? '#2f8a67' : '#d65567';
+      ctx.fillText(`${eloStr} Elo`, textColX + 98, rowY + 34);
+    });
+
+    // Subtle divider before awards
+    if (awardItems.length > 0) {
+      ctx.strokeStyle = '#dce2e8';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(90, awardsStartY - 18);
+      ctx.lineTo(W - 90, awardsStartY - 18);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // All earned awards in a clean 2-column centered layout
+    const colW = 340;
+    const colGap = 28;
+    const gridLeft = (W - (colW * 2 + colGap)) / 2;
+
+    awardItems.forEach((item, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx =
+        awardItems.length % 2 === 1 && i === awardItems.length - 1
+          ? W / 2
+          : gridLeft + col * (colW + colGap) + colW / 2;
+      const y = awardsStartY + row * awardRowH + 10;
+
+      // Colored ribbon banner behind achievement title
+      const labelText = item.label.toUpperCase();
+      ctx.font = '800 11px system-ui, sans-serif';
+      const textW = ctx.measureText(labelText).width;
+      const ribW = Math.min(colW - 12, textW + 34);
+      const ribH = 22;
+      const rx = cx - ribW / 2;
+      const ry = y - 14;
+      ctx.fillStyle = item.color;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx + ribW, ry);
+      ctx.lineTo(rx + ribW - 7, ry + ribH / 2);
+      ctx.lineTo(rx + ribW, ry + ribH);
+      ctx.lineTo(rx, ry + ribH);
+      ctx.lineTo(rx + 7, ry + ribH / 2);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(labelText, cx, ry + 15);
+
+      ctx.fillStyle = '#2b3440';
+      ctx.font = '700 17px system-ui, sans-serif';
+      const names = item.players.map((p) => p.name).join(' & ');
+      ctx.fillText(names.length > 30 ? `${names.slice(0, 29)}…` : names, cx, y + 28);
+
+      ctx.fillStyle = item.color;
+      ctx.font = '700 14px ui-monospace, monospace';
+      ctx.fillText(item.stat, cx, y + 48);
+    });
+
+    // Footer watermark
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#8b97a6';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText('Speedy Robin — Table Tennis Round Robin', W / 2, H - 24);
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `speedy-robin-results-${dateTag}.png`;
+    a.click();
+  }
+
+  private renderEndEventOverlay() {
+    const awards = computeEventAwards(this.appState.players, this.currentEventMatches);
+    const awardItems = this.buildAwardDisplayItems(awards);
+    const completedCount = this.currentEventMatches.filter((m) => m.status === 'completed').length;
+    const playedCount = this.appState.players.filter((p) => p.gamesPlayed > 0).length;
+    const medals: Array<'gold' | 'silver' | 'bronze'> = ['gold', 'silver', 'bronze'];
+    const placeLabels = ['1st', '2nd', '3rd'];
+
+    const confettiPieces = [
+      { left: 2, delay: 0.0, dur: 3.6, color: '#f4c430', rot: 25, w: 10, h: 14 },
+      { left: 6, delay: 0.7, dur: 4.2, color: '#e06c92', rot: -40, w: 8, h: 12 },
+      { left: 10, delay: 0.25, dur: 3.4, color: '#4d9be6', rot: 60, w: 10, h: 14 },
+      { left: 14, delay: 1.4, dur: 4.0, color: '#46b388', rot: -20, w: 9, h: 13 },
+      { left: 18, delay: 0.5, dur: 3.7, color: '#8f7cc4', rot: 45, w: 10, h: 14 },
+      { left: 22, delay: 1.9, dur: 4.3, color: '#f7a05b', rot: -55, w: 8, h: 12 },
+      { left: 26, delay: 0.15, dur: 3.5, color: '#f4c430', rot: 15, w: 11, h: 15 },
+      { left: 30, delay: 1.1, dur: 3.9, color: '#e06c92', rot: -30, w: 9, h: 13 },
+      { left: 34, delay: 0.4, dur: 3.3, color: '#46b388', rot: 70, w: 10, h: 14 },
+      { left: 38, delay: 1.7, dur: 4.1, color: '#4d9be6', rot: -45, w: 8, h: 12 },
+      { left: 42, delay: 0.85, dur: 3.6, color: '#f7a05b', rot: 35, w: 10, h: 14 },
+      { left: 46, delay: 2.1, dur: 4.4, color: '#8f7cc4', rot: -25, w: 9, h: 13 },
+      { left: 50, delay: 0.05, dur: 3.5, color: '#f4c430', rot: 50, w: 11, h: 15 },
+      { left: 54, delay: 1.25, dur: 3.8, color: '#e06c92', rot: -60, w: 9, h: 13 },
+      { left: 58, delay: 0.6, dur: 3.7, color: '#4d9be6', rot: 30, w: 10, h: 14 },
+      { left: 62, delay: 1.6, dur: 4.2, color: '#46b388', rot: -35, w: 8, h: 12 },
+      { left: 66, delay: 0.3, dur: 3.4, color: '#f7a05b', rot: 55, w: 10, h: 14 },
+      { left: 70, delay: 1.8, dur: 4.0, color: '#f4c430', rot: -15, w: 11, h: 15 },
+      { left: 74, delay: 0.9, dur: 3.6, color: '#8f7cc4', rot: 40, w: 9, h: 13 },
+      { left: 78, delay: 2.3, dur: 4.3, color: '#e06c92', rot: -50, w: 8, h: 12 },
+      { left: 82, delay: 0.2, dur: 3.5, color: '#46b388', rot: 20, w: 10, h: 14 },
+      { left: 86, delay: 1.35, dur: 3.9, color: '#4d9be6', rot: -25, w: 9, h: 13 },
+      { left: 90, delay: 0.55, dur: 3.7, color: '#f4c430', rot: 65, w: 11, h: 15 },
+      { left: 94, delay: 1.5, dur: 4.1, color: '#f7a05b', rot: -40, w: 9, h: 13 },
+      { left: 97, delay: 0.8, dur: 3.6, color: '#8f7cc4', rot: 30, w: 8, h: 12 },
+    ];
+
+    return html`
+      <div
+        class="splash-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Event Results"
+        @click=${() => (this.showEndEventSplash = false)}
+      >
+        <div class="splash-confetti" aria-hidden="true">
+          ${confettiPieces.map(
+            (c) => html`
+              <span
+                class="confetti-piece"
+                style="left: ${c.left}%; width: ${c.w}px; height: ${c.h}px; background: ${c.color}; animation-delay: ${c.delay}s; animation-duration: ${c.dur}s; --rot: ${c.rot}deg;"
+              ></span>
+            `
+          )}
+        </div>
+
+        <button
+          type="button"
+          class="btn-x splash-close-btn"
+          title="Close"
+          aria-label="Close event results"
+          @click=${() => (this.showEndEventSplash = false)}
+        >
+          ×
+        </button>
+
+        <div class="event-splash" @click=${(e: Event) => e.stopPropagation()}>
+          <div class="splash-head">
+            <span class="splash-kicker">Event Complete</span>
+            <h2>${this.appState.currentEvent.name}</h2>
+            <p class="splash-sub">
+              ${completedCount} ${completedCount === 1 ? 'set' : 'sets'} ·
+              ${playedCount} ${playedCount === 1 ? 'player' : 'players'}
+            </p>
+          </div>
+
+          ${awards.podium.length === 0
+            ? html`
+                <p class="splash-sub" style="margin: 1.5rem 0;">
+                  No completed sets recorded for this event yet.
+                </p>
+              `
+            : html`
+                <div class="podium-list">
+                  ${awards.podium.map((entry, idx) => {
+                    const medal = medals[idx];
+                    const p = entry.player;
+                    const eloStr = entry.eloGain >= 0 ? `+${entry.eloGain}` : `${entry.eloGain}`;
+                    return html`
+                      <div class="podium-entry podium-entry-${medal}">
+                        <div class="podium-cup cup-shine-${medal}">
+                          ${this.renderTrophyCupIcon(medal, idx === 0 ? 78 : idx === 1 ? 58 : 50)}
+                        </div>
+                        <div class="podium-entry-info">
+                          <span class="podium-place mono">${placeLabels[idx]}</span>
+                          <div class="podium-entry-name">
+                            ${this.renderPlayerAvatar(p, idx === 0 ? 34 : 26)}
+                            <strong>${p.name}</strong>
+                          </div>
+                          <div class="podium-stats mono">
+                            <span>${p.wins}-${p.losses}</span>
+                            <span class=${entry.eloGain >= 0 ? 'delta-pos' : 'delta-neg'}>
+                              ${eloStr} Elo
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  })}
+                </div>
+
+                <div class="awards-list">
+                  ${awardItems.map(
+                    (item) => html`
+                      <div class="award-line">
+                        <span class="award-label" style="background: ${item.color};">
+                          ${item.label}
+                        </span>
+                        <div class="award-winners">
+                          ${item.players.map(
+                            (p) => html`
+                              <span class="award-winner-chip">
+                                ${this.renderPlayerAvatar(p, 22)}
+                                <strong>${p.name}</strong>
+                              </span>
+                            `
+                          )}
+                        </div>
+                        <span class="mono award-stat" style="color: ${item.color};">
+                          ${item.stat}
+                        </span>
+                      </div>
+                    `
+                  )}
+                </div>
+              `}
+
+          <div class="splash-actions">
+            <button
+              type="button"
+              class="btn btn-primary"
+              @click=${() => {
+                this.showEndEventSplash = false;
+                this.showNewEventForm = true;
+                this.showLeaderboard = false;
+              }}
+            >
+              Start New Event
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              ?disabled=${awards.podium.length === 0}
+              @click=${this.handleSnapshotSplash}
+            >
+              Save Snapshot
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              ?disabled=${completedCount === 0}
+              @click=${this.handleExportMatchesCsv}
+            >
+              Export Matches
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              @click=${() => (this.showEndEventSplash = false)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderNewEventPanel() {
     const defaultPlaceholder = `Club Night ${new Date().toLocaleDateString()}`;
     return html`
@@ -1498,27 +1997,45 @@ export class RobinApp extends LitElement {
               </strong>
             </p>
           </div>
-          ${lastCompleted
-            ? html`
-                <button
-                  class="btn btn-with-icon ${this.confirmingActionKey === `tables:${lastCompleted.id}`
-                    ? 'btn-danger'
-                    : 'btn-secondary'} btn-sm"
-                  title="Undo last completed set and revert Elo"
-                  @click=${() => this.handleUndoClick(lastCompleted.id, `tables:${lastCompleted.id}`)}
-                >
-                  ${this.renderUndoIcon(15)}
-                  <span>
-                    ${this.confirmingActionKey === `tables:${lastCompleted.id}`
-                      ? 'Confirm Undo?'
-                      : 'Undo Last'}
-                    (${lastA?.name ?? lastCompleted.playerAId}
-                    ${lastCompleted.scoreA}-${lastCompleted.scoreB}
-                    ${lastB?.name ?? lastCompleted.playerBId})
-                  </span>
-                </button>
-              `
-            : nothing}
+          <div class="row-actions">
+            ${lastCompleted
+              ? html`
+                  <button
+                    class="btn btn-with-icon ${this.confirmingActionKey === `tables:${lastCompleted.id}`
+                      ? 'btn-danger'
+                      : 'btn-secondary'} btn-sm"
+                    title="Undo last completed set and revert Elo"
+                    @click=${() => this.handleUndoClick(lastCompleted.id, `tables:${lastCompleted.id}`)}
+                  >
+                    ${this.renderUndoIcon(15)}
+                    <span>
+                      ${this.confirmingActionKey === `tables:${lastCompleted.id}`
+                        ? 'Confirm Undo?'
+                        : 'Undo Last'}
+                      (${lastA?.name ?? lastCompleted.playerAId}
+                      ${lastCompleted.scoreA}-${lastCompleted.scoreB}
+                      ${lastB?.name ?? lastCompleted.playerBId})
+                    </span>
+                  </button>
+                `
+              : nothing}
+            ${lastCompleted
+              ? html`
+                  <button
+                    type="button"
+                    class="btn btn-purple btn-sm"
+                    title="End this event and view top 3 podium & awards"
+                    @click=${() => {
+                      this.showLeaderboard = false;
+                      this.showNewEventForm = false;
+                      this.showEndEventSplash = true;
+                    }}
+                  >
+                    End Event
+                  </button>
+                `
+              : nothing}
+          </div>
         </div>
 
         <div class="tables-grid">
@@ -3821,6 +4338,275 @@ export class RobinApp extends LitElement {
       inset: 0;
       z-index: 80;
       background: transparent;
+    }
+
+    .splash-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 2.5rem 1rem calc(2.5rem + env(safe-area-inset-bottom));
+      background: rgba(255, 255, 255, 0.56);
+      backdrop-filter: blur(2.5px);
+      -webkit-backdrop-filter: blur(2.5px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .splash-close-btn {
+      position: fixed;
+      top: 0.9rem;
+      right: 0.9rem;
+      z-index: 98;
+      width: 40px;
+      height: 40px;
+      font-size: 1.3rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.9);
+      box-shadow: 0 2px 8px rgba(43, 52, 64, 0.14);
+    }
+
+    .event-splash {
+      position: relative;
+      z-index: 96;
+      width: 100%;
+      max-width: 560px;
+      margin: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      text-shadow: 0 1px 10px rgba(255, 255, 255, 0.95), 0 0 18px rgba(255, 255, 255, 0.95);
+    }
+
+    .splash-confetti {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 95;
+    }
+
+    @keyframes confettiFall {
+      0% {
+        transform: translateY(-20px) rotate(var(--rot, 0deg));
+        opacity: 0;
+      }
+      10% {
+        opacity: 0.95;
+      }
+      88% {
+        opacity: 0.9;
+      }
+      100% {
+        transform: translateY(108vh) rotate(calc(var(--rot, 0deg) + 380deg));
+        opacity: 0;
+      }
+    }
+
+    .confetti-piece {
+      position: absolute;
+      top: -16px;
+      border-radius: 2px;
+      opacity: 0;
+      animation: confettiFall 3.8s ease-in infinite;
+    }
+
+    .splash-head {
+      text-align: center;
+      margin-bottom: 1.4rem;
+    }
+
+    .splash-kicker {
+      display: inline-block;
+      font-size: 0.85rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: #8a6200;
+    }
+
+    .splash-head h2 {
+      margin: 0.25rem 0 0.2rem;
+      font-size: clamp(1.7rem, 4.5vw, 2.4rem);
+      color: var(--header-text);
+    }
+
+    .splash-sub {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .podium-list {
+      width: min(100%, 360px);
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      margin-bottom: 1.6rem;
+    }
+
+    .podium-entry {
+      display: grid;
+      grid-template-columns: 86px minmax(0, 1fr);
+      align-items: center;
+      gap: 0.75rem;
+      width: 100%;
+    }
+
+    .podium-entry-info {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      text-align: left;
+      gap: 0.15rem;
+      min-width: 0;
+    }
+
+    .podium-entry-name {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 1fr);
+      align-items: center;
+      gap: 0.45rem;
+      width: 100%;
+    }
+
+    .podium-entry-name .player-avatar {
+      justify-self: center;
+    }
+
+    .podium-entry-name strong {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .podium-entry-gold .podium-entry-name strong {
+      font-size: clamp(1.35rem, 4vw, 1.75rem);
+      color: var(--header-text);
+    }
+
+    .podium-entry-silver .podium-entry-name strong,
+    .podium-entry-bronze .podium-entry-name strong {
+      font-size: clamp(1.1rem, 3.2vw, 1.35rem);
+      color: var(--header-text);
+    }
+
+    @keyframes cupFloat {
+      0%,
+      100% {
+        transform: translateY(0) scale(1);
+      }
+      50% {
+        transform: translateY(-5px) scale(1.05);
+      }
+    }
+
+    .podium-cup {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      animation: cupFloat 2.8s ease-in-out infinite;
+    }
+
+    .cup-shine-gold {
+      filter: drop-shadow(0 0 18px rgba(244, 196, 48, 0.85));
+    }
+
+    .cup-shine-silver {
+      filter: drop-shadow(0 0 14px rgba(148, 163, 184, 0.65));
+      animation-delay: 0.35s;
+    }
+
+    .cup-shine-bronze {
+      filter: drop-shadow(0 0 14px rgba(224, 154, 96, 0.65));
+      animation-delay: 0.7s;
+    }
+
+    .podium-place {
+      font-size: 0.8rem;
+      font-weight: 800;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .podium-entry-gold .podium-place {
+      color: #8a6200;
+      font-size: 0.9rem;
+    }
+
+    .podium-stats {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-size: 0.9rem;
+      font-weight: 700;
+    }
+
+    .awards-list {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.9rem 1.2rem;
+      margin-bottom: 1.75rem;
+    }
+
+    .award-line {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.18rem;
+    }
+
+    .award-label {
+      display: inline-block;
+      padding: 0.2rem 1.05rem;
+      font-size: 0.76rem;
+      font-weight: 800;
+      color: #ffffff;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      text-shadow: none;
+      clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 50%, 100% 100%, 0 100%, 7px 50%);
+      margin-bottom: 0.15rem;
+    }
+
+    .award-winners {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+    }
+
+    .award-winner-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 1.05rem;
+    }
+
+    .award-stat {
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .award-stat-wins {
+      color: var(--accent-hover);
+    }
+
+    .splash-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 0.65rem;
     }
 
     .avatar-picker {
