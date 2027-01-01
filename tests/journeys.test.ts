@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { calculateSetElo, validateSetScore } from '../src/engine/elo.ts';
+import { computeEventLeaderboard } from '../src/engine/leaderboard.ts';
 import { buildViableMatchQueue, evaluateMatchups } from '../src/engine/matchmaker.ts';
 import * as store from '../src/engine/store.ts';
 import {
@@ -204,6 +205,20 @@ describe('Critical User Journeys', () => {
     );
     assert.deepEqual(skipDiag.cooldownPlayerIds, ['b-two-1']);
     assert.equal(skipDiag.waitSecondsByPlayerId['a-one-1'], 60);
+
+    // Deferring C and D puts both on cooldown immediately
+    const deferred = store.deferPlayers(state, 'c-three-1', 'd-four-1');
+    const deferDiag = evaluateMatchups(
+      deferred.players,
+      deferred.matches,
+      deferred.currentEvent.id,
+      deferred.weights,
+      deferred.constraints,
+      2,
+      deferred.scaledClockMs
+    );
+    assert.ok(deferDiag.cooldownPlayerIds.includes('c-three-1'));
+    assert.ok(deferDiag.cooldownPlayerIds.includes('d-four-1'));
 
     // After 2-min cooldown expires (t = 120s):
     // With allowImmediateRematch = false (default), A-B is blocked as an immediate rematch
@@ -625,5 +640,52 @@ describe('Critical User Journeys', () => {
       (s) => [s.playerAId, s.playerBId].sort().join('::') === 'p-a-1::p-c-1'
     )!;
     assert.equal(ab.totalScore, ac.totalScore, 'eloWeight=0 must ignore Elo differences');
+  });
+
+  it('Journey 12: Event leaderboard weights 2/3 W-L rank (3-0 > 1-0) and 1/3 Elo-gained rank', () => {
+    const makePlayer = (
+      id: string,
+      name: string,
+      wins: number,
+      losses: number,
+      startingRating: number,
+      rating: number
+    ) => ({
+      id,
+      name,
+      rating,
+      startingRating,
+      active: true,
+      gamesPlayed: wins + losses,
+      wins,
+      losses,
+      pointsFor: wins * 11,
+      pointsAgainst: losses * 11,
+      lastPlayedAt: null,
+      joinedAt: 0,
+    });
+
+    const players = [
+      makePlayer('p-three-zero', 'Three Zero', 3, 0, 1500, 1530), // W-L #1, Elo +30 (#2) -> 2/3*1 + 1/3*2 = 1.333
+      makePlayer('p-one-zero', 'One Zero', 1, 0, 1500, 1515),     // W-L #2, Elo +15 (#3) -> 2/3*2 + 1/3*3 = 2.333
+      makePlayer('p-upset', 'Upset King', 2, 2, 1300, 1365),      // W-L #3, Elo +65 (#1) -> 2/3*3 + 1/3*1 = 2.333
+      makePlayer('p-unplayed', 'Bench', 0, 0, 1800, 1800),        // 0 games -> excluded
+    ];
+
+    const weighted = computeEventLeaderboard(players, 'weighted');
+    assert.equal(weighted.length, 3);
+    // 3-0 beats 1-0 on W-L rank AND takes #1 overall
+    assert.equal(weighted[0].player.id, 'p-three-zero');
+    assert.equal(weighted[0].winRank, 1);
+    assert.equal(weighted[0].eloGainRank, 2);
+    assert.ok(Math.abs(weighted[0].weightedRank - (2 / 3 * 1 + 1 / 3 * 2)) < 1e-9);
+    // 1-0 outranks 2-2 on W-L tiebreak (both have weightedRank = 2.333, 1-0 has better winRank #2 vs #3)
+    assert.equal(weighted[1].player.id, 'p-one-zero');
+    assert.equal(weighted[2].player.id, 'p-upset');
+
+    // Pure Elo-gained mode puts +65 Upset King at #1
+    const byElo = computeEventLeaderboard(players, 'elo_gain');
+    assert.equal(byElo[0].player.id, 'p-upset');
+    assert.equal(byElo[0].eloGain, 65);
   });
 });

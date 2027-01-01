@@ -246,6 +246,7 @@ export function addKnownPlayer(
     joinedAt: now,
     lastPlayedClockMs: null,
     joinedClockMs: state.scaledClockMs,
+    cooldownSkipped: false,
   };
   const nextPlayers = [...state.players, joined];
   return {
@@ -280,6 +281,7 @@ export function addAllSavedPlayers(
       joinedAt: now,
       lastPlayedClockMs: null,
       joinedClockMs: state.scaledClockMs,
+      cooldownSkipped: false,
     };
   });
 
@@ -371,6 +373,30 @@ export function skipPlayerCooldown(state: AppState, playerId: string): AppState 
     ...state,
     players: state.players.map((p) =>
       p.id === playerId ? { ...p, cooldownSkipped: true } : p
+    ),
+  };
+}
+
+/**
+ * Defers both players by placing them on cooldown from the current event clock.
+ */
+export function deferPlayers(
+  state: AppState,
+  playerAId: string,
+  playerBId: string,
+  now: number = Date.now()
+): AppState {
+  return {
+    ...state,
+    players: state.players.map((p) =>
+      (p.id === playerAId || p.id === playerBId) && !isPlayerInActiveMatch(state, p.id)
+        ? {
+            ...p,
+            lastPlayedAt: now,
+            lastPlayedClockMs: state.scaledClockMs,
+            cooldownSkipped: false,
+          }
+        : p
     ),
   };
 }
@@ -648,6 +674,7 @@ export function undoMatch(state: AppState, matchId: string): AppState {
           pointsAgainst: Math.max(0, p.pointsAgainst - scoreB),
           lastPlayedAt: prevPlayed.lastPlayedAt,
           lastPlayedClockMs: prevPlayed.lastPlayedClockMs,
+          cooldownSkipped: false,
         };
       }
       if (p.id === target.playerBId) {
@@ -662,6 +689,7 @@ export function undoMatch(state: AppState, matchId: string): AppState {
           pointsAgainst: Math.max(0, p.pointsAgainst - scoreA),
           lastPlayedAt: prevPlayed.lastPlayedAt,
           lastPlayedClockMs: prevPlayed.lastPlayedClockMs,
+          cooldownSkipped: false,
         };
       }
       return p;
@@ -688,6 +716,7 @@ export function undoMatch(state: AppState, matchId: string): AppState {
       pointsAgainst: 0,
       lastPlayedAt: null,
       lastPlayedClockMs: null,
+      cooldownSkipped: false,
     });
   }
 

@@ -49,14 +49,15 @@ export function validateSetScore(scoreA: number, scoreB: number): SetValidationR
  * Computes set-score-aware Elo rating changes for a single 11-point table tennis set.
  *
  * - Base expected score: E_A = 1 / (1 + 10^((R_B - R_A) / 400))
- * - Score margin multiplier M in [0.80, 1.50]:
- *     Reflects how decisive the 11-point set was.
- *     - Tight deuce (e.g. 12-10, margin/high = 2/12 = 0.167) -> M ~= 0.85
- *     - Close set (11-9, margin/high = 2/11 = 0.182) -> M ~= 0.86
- *     - Solid win (11-6, margin/high = 5/11 = 0.455) -> M ~= 1.08
- *     - Dominant win (11-2, margin/high = 9/11 = 0.818) -> M ~= 1.36
- *     - Shutout (11-0, margin/high = 1.0) -> M = 1.50
+ * - When scoreImpactEnabled is true, scales exponentially by point differential:
+ *     rawMultiplier = min(2.5, 0.3 * 1.28^|scoreA - scoreB|)
+ *     - Tight set (11-9, 12-10, diff 2) -> ~0.49x
+ *     - Close set (11-8, diff 3)        -> ~0.63x
+ *     - Solid win (11-6, diff 5)        -> ~1.03x
+ *     - Dominant win (11-4, diff 7)     -> ~1.69x
+ *     - Blowout (11-2..11-0, diff 9+)   -> capped at 2.50x
  * - Autocorrelation damping prevents favorites from farming inflated gains against much weaker opponents.
+ * - When scoreImpactEnabled is false, uses a flat 1.0x multiplier.
  * - Zero-sum: deltaB = -deltaA.
  */
 export function calculateSetElo(
