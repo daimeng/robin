@@ -45,6 +45,20 @@ describe('Critical User Journeys', () => {
     assert.equal(state.players.length, 4);
     assert.equal(state.players.find((p) => p.id === 'mary-jane-obrien-1')!.rating, 1520);
 
+    // Inline player edit updates name & rating (and startingRating before first game)
+    state = store.updatePlayer(state, 'sam-rivera-1', 'Sam R.', 1510);
+    assert.equal(state.players.find((p) => p.id === 'sam-rivera-1')!.name, 'Sam R.');
+    assert.equal(state.players.find((p) => p.id === 'sam-rivera-1')!.rating, 1510);
+    assert.equal(state.players.find((p) => p.id === 'sam-rivera-1')!.startingRating, 1510);
+    state = store.updatePlayer(state, 'sam-rivera-1', 'Sam Rivera', 1500);
+
+    // Drag-and-drop reorder moves a player cleanly and preserves the rest
+    const reordered = store.reorderPlayers(state, 'sam-rivera-1', 'alex-chen-1');
+    assert.deepEqual(
+      reordered.players.map((p) => p.id),
+      ['sam-rivera-1', 'alex-chen-1', 'alex-chen-2', 'mary-jane-obrien-1']
+    );
+
     // CSV import with deleteMissing=true removes players not present in the CSV
     const pruned = store.addPlayersFromCsv(
       state,

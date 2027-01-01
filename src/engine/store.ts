@@ -367,6 +367,62 @@ export function removePlayer(state: AppState, playerId: string): AppState {
   };
 }
 
+export function updatePlayer(
+  state: AppState,
+  playerId: string,
+  name: string,
+  rating: number
+): AppState {
+  if (isPlayerInActiveMatch(state, playerId)) return state;
+  const trimmed = name.trim();
+  if (!trimmed) return state;
+  const parsedRating = Number.isFinite(rating) && rating > 0 ? Math.round(rating) : null;
+  if (parsedRating === null) return state;
+
+  const nextPlayers = state.players.map((p) =>
+    p.id === playerId
+      ? {
+          ...p,
+          name: trimmed,
+          rating: parsedRating,
+          startingRating: p.gamesPlayed === 0 ? parsedRating : p.startingRating,
+        }
+      : p
+  );
+  return {
+    ...state,
+    players: nextPlayers,
+    knownPlayers: mergeKnownPlayers(state.knownPlayers, nextPlayers),
+  };
+}
+
+export function reorderPlayers(
+  state: AppState,
+  draggedId: string,
+  targetId: string
+): AppState {
+  if (draggedId === targetId) return state;
+  const fromIdx = state.players.findIndex((p) => p.id === draggedId);
+  const toIdx = state.players.findIndex((p) => p.id === targetId);
+  if (fromIdx === -1 || toIdx === -1) return state;
+
+  const nextPlayers = [...state.players];
+  const [moved] = nextPlayers.splice(fromIdx, 1);
+  nextPlayers.splice(toIdx, 0, moved);
+  return {
+    ...state,
+    players: nextPlayers,
+  };
+}
+
+export function sortPlayersByElo(state: AppState): AppState {
+  const nextPlayers = [...state.players].sort((a, b) => b.rating - a.rating);
+  return {
+    ...state,
+    players: nextPlayers,
+  };
+}
+
 export function skipPlayerCooldown(state: AppState, playerId: string): AppState {
   if (isPlayerInActiveMatch(state, playerId)) return state;
   return {

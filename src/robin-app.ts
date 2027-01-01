@@ -50,12 +50,14 @@ export class RobinApp extends LitElement {
   @state() private confirmingActionKey: string | null = null;
   private confirmActionTimer?: number;
 
-  // Add player form (collapsible section; null = default open before event starts)
-  @state() private showAddPlayer: boolean | null = null;
+  // Players tab inline add, drag-reorder, inline edit & collapsible CSV import
+  @state() private showCsvImport: boolean | null = null;
   @state() private newPlayerName = '';
   @state() private newPlayerId = '';
   @state() private newPlayerIdTouched = false;
   @state() private newPlayerRating = String(DEFAULT_RATING);
+  @state() private draggingPlayerId: string | null = null;
+  @state() private dragOverPlayerId: string | null = null;
 
   // New event modal/inline form & event leaderboard
   @state() private showNewEventForm = false;
@@ -63,9 +65,12 @@ export class RobinApp extends LitElement {
   @state() private newEventInputFocused = false;
   @state() private showLeaderboard = false;
 
-  // Players tab carry-over collapse & CSV import
+  // Players tab carry-over collapse, inline edit & CSV import
   @state() private eloCollapsePct = 50;
   @state() private previewingCollapse = false;
+  @state() private editingPlayerId: string | null = null;
+  @state() private editPlayerName = '';
+  @state() private editPlayerRating = '';
   @state() private csvImportText = '';
   @state() private csvImportEntries: CsvPlayerEntry[] = [];
   @state() private csvDeleteMissing = false;
@@ -139,8 +144,8 @@ export class RobinApp extends LitElement {
     return this.currentEventMatches.length > 0;
   }
 
-  private get isAddPlayerOpen(): boolean {
-    return this.showAddPlayer ?? !this.eventHasStarted;
+  private get isCsvImportOpen(): boolean {
+    return this.showCsvImport ?? !this.eventHasStarted;
   }
 
   private get isConstraintsOpen(): boolean {
@@ -299,7 +304,71 @@ export class RobinApp extends LitElement {
   }
 
   private removePlayer(playerId: string): void {
+    if (this.editingPlayerId === playerId) {
+      this.editingPlayerId = null;
+    }
     this.commitState(store.removePlayer(this.appState, playerId));
+  }
+
+  private startEditPlayer(player: Player): void {
+    this.editingPlayerId = player.id;
+    this.editPlayerName = player.name;
+    this.editPlayerRating = String(player.rating);
+  }
+
+  private cancelEditPlayer(): void {
+    this.editingPlayerId = null;
+    this.editPlayerName = '';
+    this.editPlayerRating = '';
+  }
+
+  private saveEditPlayer(playerId: string): void {
+    const parsedRating = Number.parseInt(this.editPlayerRating, 10);
+    const next = store.updatePlayer(this.appState, playerId, this.editPlayerName, parsedRating);
+    if (next !== this.appState) {
+      this.commitState(next);
+    }
+    this.cancelEditPlayer();
+  }
+
+  private sortPlayersByElo(): void {
+    this.commitState(store.sortPlayersByElo(this.appState));
+  }
+
+  private handlePlayerDragStart(e: DragEvent, playerId: string): void {
+    this.draggingPlayerId = playerId;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', playerId);
+    }
+  }
+
+  private handlePlayerDragOver(e: DragEvent, targetId: string): void {
+    if (!this.draggingPlayerId || this.draggingPlayerId === targetId) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'move';
+    }
+    if (this.dragOverPlayerId !== targetId) {
+      this.dragOverPlayerId = targetId;
+    }
+  }
+
+  private handlePlayerDrop(e: DragEvent, targetId: string): void {
+    e.preventDefault();
+    const draggedId = this.draggingPlayerId ?? e.dataTransfer?.getData('text/plain');
+    this.draggingPlayerId = null;
+    this.dragOverPlayerId = null;
+    if (!draggedId || draggedId === targetId) return;
+    const next = store.reorderPlayers(this.appState, draggedId, targetId);
+    if (next !== this.appState) {
+      this.commitState(next);
+    }
+  }
+
+  private handlePlayerDragEnd(): void {
+    this.draggingPlayerId = null;
+    this.dragOverPlayerId = null;
   }
 
   private skipPlayerCooldown(playerId: string): void {
@@ -352,16 +421,8 @@ export class RobinApp extends LitElement {
     URL.revokeObjectURL(url);
   }
 
-  private addKnownPlayerToCurrentEvent(knownPlayer: Player): void {
-    this.commitState(store.addKnownPlayer(this.appState, knownPlayer, this.eloCollapsePct));
-  }
-
   private collapseCurrentPoolElo(): void {
     this.commitState(store.collapseCurrentPoolElo(this.appState, this.eloCollapsePct));
-  }
-
-  private addAllSavedPlayersToCurrentEvent(): void {
-    this.commitState(store.addAllSavedPlayers(this.appState, this.eloCollapsePct));
   }
 
   private openNewEventForm(): void {
@@ -388,7 +449,7 @@ export class RobinApp extends LitElement {
     this.commitState(store.startNewEvent(this.appState, this.newEventName));
     this.showNewEventForm = false;
     this.newEventName = '';
-    this.showAddPlayer = null;
+    this.showCsvImport = null;
     this.showConstraints = null;
   }
 
@@ -472,7 +533,7 @@ export class RobinApp extends LitElement {
     this.scoreErrors = {};
     this.lastSkippedPair = null;
     this.showNewEventForm = false;
-    this.showAddPlayer = null;
+    this.showCsvImport = null;
     this.showConstraints = null;
     this.commitState(createInitialState());
   }
@@ -2046,8 +2107,8 @@ export class RobinApp extends LitElement {
       busyTableByPlayerId.set(m.playerBId, m.tableNumber);
     }
 
-    const sorted = [...this.appState.players].sort((a, b) => b.rating - a.rating);
-    const toggleable = sorted.filter((p) => !busyTableByPlayerId.has(p.id));
+    const playersList = this.appState.players;
+    const toggleable = playersList.filter((p) => !busyTableByPlayerId.has(p.id));
     const allActive = toggleable.length > 0 && toggleable.every((p) => p.active);
     const someActive = toggleable.some((p) => p.active) && !allActive;
     const currentIds = new Set(this.appState.players.map((p) => p.id));
@@ -2060,80 +2121,407 @@ export class RobinApp extends LitElement {
             (p) => !csvIds.has(p.id) && !busyTableByPlayerId.has(p.id)
           )
         : [];
-    const availableSaved = this.allKnownPlayers
-      .filter((p) => !currentIds.has(p.id))
-      .sort((a, b) => b.rating - a.rating);
+    const newIdMatchesExisting =
+      this.newPlayerIdTouched && currentIds.has(this.newPlayerId.trim());
 
     return html`
       <section class="section">
+        <div class="table-wrap">
+          <div class="section-header">
+            <h3>Standings & Player Pool</h3>
+            <div class="row-actions">
+              ${playersList.length > 0
+                ? html`
+                    <label class="checkbox-row small mobile-only">
+                      <input
+                        type="checkbox"
+                        aria-label="Toggle all players active"
+                        .checked=${allActive}
+                        .indeterminate=${someActive}
+                        ?disabled=${toggleable.length === 0}
+                        @change=${() => this.toggleAllPlayersActive(!allActive)}
+                      />
+                      <span>All Active</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      title="Sort player list by Elo descending"
+                      @click=${this.sortPlayersByElo}
+                    >
+                      Sort by Elo
+                    </button>
+                  `
+                : nothing}
+              <button
+                class="btn btn-secondary btn-sm"
+                title="Export current players as CSV"
+                ?disabled=${playersList.length === 0}
+                @click=${this.handleExportPlayersCsv}
+              >
+                Export CSV
+              </button>
+            </div>
+          </div>
+          <table class="responsive-table players-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Toggle all players active"
+                    title=${allActive ? 'Deselect all players' : 'Select all players'}
+                    .checked=${allActive}
+                    .indeterminate=${someActive}
+                    ?disabled=${toggleable.length === 0}
+                    @change=${() => this.toggleAllPlayersActive(!allActive)}
+                  />
+                </th>
+                <th>Player</th>
+                <th>Rating</th>
+                <th>W - L</th>
+                <th>Pts (+/-)</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${playersList.map((p, idx) => {
+                const net = p.rating - p.startingRating;
+                const ptDiff = p.pointsFor - p.pointsAgainst;
+                const playingTable = busyTableByPlayerId.get(p.id);
+                const isPlaying = playingTable !== undefined;
+                const refClock =
+                  p.lastPlayedClockMs !== undefined
+                    ? (p.lastPlayedClockMs ?? p.joinedClockMs ?? 0)
+                    : (p.joinedClockMs ?? 0);
+                const lastPlayedRef =
+                  p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
+                const cooldownRemSec =
+                  !isPlaying &&
+                  p.active &&
+                  !p.cooldownSkipped &&
+                  lastPlayedRef !== null &&
+                  this.appState.constraints.cooldownSeconds > 0
+                    ? Math.max(
+                        0,
+                        this.appState.constraints.cooldownSeconds -
+                          Math.max(0, (this.appState.scaledClockMs - lastPlayedRef) / 1000)
+                      )
+                    : 0;
+                const waitSec =
+                  !isPlaying && p.active
+                    ? Math.max(0, (this.appState.scaledClockMs - refClock) / 1000)
+                    : 0;
+                const isEditing = this.editingPlayerId === p.id && !isPlaying;
+                const isDragging = this.draggingPlayerId === p.id;
+                const isDragOver =
+                  this.dragOverPlayerId === p.id && this.draggingPlayerId !== p.id;
+                return html`
+                  <tr
+                    class="${p.active ? '' : 'row-muted'} ${isDragging ? 'is-dragging' : ''} ${isDragOver
+                      ? 'drag-over'
+                      : ''}"
+                    draggable=${String(!isEditing)}
+                    @dragstart=${(e: DragEvent) => this.handlePlayerDragStart(e, p.id)}
+                    @dragover=${(e: DragEvent) => this.handlePlayerDragOver(e, p.id)}
+                    @drop=${(e: DragEvent) => this.handlePlayerDrop(e, p.id)}
+                    @dragend=${this.handlePlayerDragEnd}
+                  >
+                    <td class="mono" data-label="Rank">
+                      <span class="drag-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+                      ${idx + 1}
+                    </td>
+                    <td data-label="Active">
+                      <input
+                        type="checkbox"
+                        aria-label="Toggle ${p.name} active"
+                        title=${isPlaying
+                          ? 'Cannot toggle while playing'
+                          : p.active
+                            ? 'Uncheck to mark absent'
+                            : 'Check to mark active'}
+                        .checked=${p.active}
+                        ?disabled=${isPlaying}
+                        @change=${() => this.togglePlayerActive(p.id)}
+                      />
+                    </td>
+                    <td data-label="Player">
+                      ${isEditing
+                        ? html`
+                            <input
+                              type="text"
+                              class="inline-edit-input"
+                              aria-label="Edit player name"
+                              .value=${this.editPlayerName}
+                              @input=${(e: Event) =>
+                                (this.editPlayerName = (e.target as HTMLInputElement).value)}
+                              @keydown=${(e: KeyboardEvent) => {
+                                if (e.key === 'Enter') this.saveEditPlayer(p.id);
+                                if (e.key === 'Escape') this.cancelEditPlayer();
+                              }}
+                            />
+                          `
+                        : html`
+                            <strong>${p.name}</strong>
+                            <div class="muted small mono">${p.id}</div>
+                          `}
+                    </td>
+                    <td class="mono rating-col" data-label="Rating">
+                      ${isEditing
+                        ? html`
+                            <input
+                              type="number"
+                              min="100"
+                              max="3500"
+                              class="inline-edit-rating"
+                              aria-label="Edit player Elo"
+                              .value=${this.editPlayerRating}
+                              @input=${(e: Event) =>
+                                (this.editPlayerRating = (e.target as HTMLInputElement).value)}
+                              @keydown=${(e: KeyboardEvent) => {
+                                if (e.key === 'Enter') this.saveEditPlayer(p.id);
+                                if (e.key === 'Escape') this.cancelEditPlayer();
+                              }}
+                            />
+                          `
+                        : html`
+                            <strong style="color: ${getEloColor(p.rating)}">
+                              ${p.rating}
+                            </strong>
+                            ${this.previewingCollapse &&
+                            this.eloCollapsePct > 0 &&
+                            this.applyEloCollapse(p.rating, this.eloCollapsePct) !== p.rating
+                              ? html`
+                                  <span class="muted">→</span>
+                                  <strong
+                                    class="elo-collapse-flash"
+                                    style="color: ${getEloColor(
+                                      this.applyEloCollapse(p.rating, this.eloCollapsePct)
+                                    )}"
+                                  >
+                                    ${this.applyEloCollapse(p.rating, this.eloCollapsePct)}
+                                  </strong>
+                                `
+                              : html`
+                                  <span
+                                    class=${net > 0
+                                      ? 'delta-pos'
+                                      : net < 0
+                                        ? 'delta-neg'
+                                        : 'muted'}
+                                  >
+                                    (${net >= 0 ? `+${net}` : net})
+                                  </span>
+                                `}
+                          `}
+                    </td>
+                    <td class="mono" data-label="W - L">${p.wins} - ${p.losses}</td>
+                    <td class="mono" data-label="Pts">
+                      ${p.pointsFor}-${p.pointsAgainst}
+                      <span class="muted">(${ptDiff >= 0 ? `+${ptDiff}` : ptDiff})</span>
+                    </td>
+                    <td data-label="Status">
+                      ${isPlaying
+                        ? html`<span class="badge badge-live mono">Table ${playingTable}</span>`
+                        : p.active
+                          ? cooldownRemSec > 0
+                            ? html`<span class="badge pill-warn mono">Cooldown ${formatWait(cooldownRemSec)}</span>`
+                            : html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
+                          : html`<span class="badge badge-muted">Absent</span>`}
+                    </td>
+                    <td class="row-actions" data-label="Action">
+                      ${isEditing
+                        ? html`
+                            <button
+                              type="button"
+                              class="btn btn-primary btn-sm"
+                              @click=${() => this.saveEditPlayer(p.id)}
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-ghost btn-sm"
+                              @click=${this.cancelEditPlayer}
+                            >
+                              Cancel
+                            </button>
+                          `
+                        : html`
+                            <button
+                              type="button"
+                              class="btn btn-ghost btn-sm"
+                              ?disabled=${isPlaying}
+                              @click=${() => this.startEditPlayer(p)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              class="btn ${this.confirmingActionKey === `remove-player:${p.id}`
+                                ? 'btn-danger'
+                                : 'btn-ghost'} btn-sm"
+                              ?disabled=${isPlaying}
+                              @click=${() => this.handleRemovePlayerClick(p.id)}
+                            >
+                              ${this.confirmingActionKey === `remove-player:${p.id}`
+                                ? 'Confirm?'
+                                : 'Remove'}
+                            </button>
+                          `}
+                    </td>
+                  </tr>
+                `;
+              })}
+              <tr class="add-player-row">
+                <td colspan="8" class="add-player-cell">
+                  <div class="add-player-bar">
+                    <span class="mono muted add-player-plus" aria-hidden="true">+</span>
+                    <input
+                      type="text"
+                      class="inline-edit-input"
+                      placeholder="Add player name..."
+                      aria-label="New player name"
+                      .value=${this.newPlayerName}
+                      @input=${(e: Event) =>
+                        (this.newPlayerName = (e.target as HTMLInputElement).value)}
+                      @keydown=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this.handleAddPlayer(e);
+                      }}
+                    />
+                    <input
+                      type="text"
+                      class="inline-edit-id mono"
+                      placeholder="ID (auto)"
+                      title="Player ID (defaults from name; matching an existing ID updates that player)"
+                      aria-label="New player ID"
+                      .value=${this.newPlayerIdTouched
+                        ? this.newPlayerId
+                        : this.suggestedNewPlayerId}
+                      @input=${(e: Event) => {
+                        const val = (e.target as HTMLInputElement).value;
+                        this.newPlayerId = val;
+                        this.newPlayerIdTouched = val.trim().length > 0;
+                      }}
+                      @keydown=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this.handleAddPlayer(e);
+                      }}
+                    />
+                    <input
+                      type="number"
+                      min="100"
+                      max="3500"
+                      class="inline-edit-rating"
+                      placeholder="1500"
+                      title="Starting Elo (default 1500)"
+                      aria-label="New player Elo"
+                      .value=${this.newPlayerRating}
+                      @input=${(e: Event) =>
+                        (this.newPlayerRating = (e.target as HTMLInputElement).value)}
+                      @keydown=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this.handleAddPlayer(e);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      ?disabled=${!this.newPlayerName.trim()}
+                      @click=${this.handleAddPlayer}
+                    >
+                      ${newIdMatchesExisting ? 'Update' : '+ Add'}
+                    </button>
+                  </div>
+                  ${newIdMatchesExisting
+                    ? html`
+                        <span class="pill pill-yellow" style="margin-top: 0.35rem; display: inline-block;">
+                          Overrides "${this.newPlayerId.trim()}"
+                        </span>
+                      `
+                    : nothing}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="card">
+          <div class="form-field" style="margin-bottom: 0;">
+            <label>
+              Fold Elo toward 1500 by
+              <span class="mono">${this.eloCollapsePct}%</span>
+            </label>
+            <div class="inline-control fold-elo-control">
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                class="fold-elo-range"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Number((e.target as HTMLInputElement).value))}
+              />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="5"
+                class="fold-elo-input"
+                .value=${String(this.eloCollapsePct)}
+                @input=${(e: Event) =>
+                  (this.eloCollapsePct = Math.max(
+                    0,
+                    Math.min(100, Number((e.target as HTMLInputElement).value) || 0)
+                  ))}
+              />
+              <button
+                type="button"
+                class="btn btn-secondary fold-elo-btn"
+                ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
+                @mouseenter=${() => (this.previewingCollapse = true)}
+                @mouseleave=${() => (this.previewingCollapse = false)}
+                @focus=${() => (this.previewingCollapse = true)}
+                @blur=${() => (this.previewingCollapse = false)}
+                @click=${() => {
+                  this.previewingCollapse = false;
+                  this.collapseCurrentPoolElo();
+                }}
+              >
+                Fold
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
         <div
-          class="card collapsible-card ${this.isAddPlayerOpen ? '' : 'is-collapsed'}"
-          @click=${!this.isAddPlayerOpen ? () => (this.showAddPlayer = true) : nothing}
+          class="card collapsible-card ${this.isCsvImportOpen ? '' : 'is-collapsed'}"
+          @click=${!this.isCsvImportOpen ? () => (this.showCsvImport = true) : nothing}
         >
-          <div class="section-header" style=${this.isAddPlayerOpen ? '' : 'margin-bottom: 0;'}>
+          <div class="section-header" style=${this.isCsvImportOpen ? '' : 'margin-bottom: 0;'}>
             <button
               type="button"
               class="collapse-heading"
-              aria-expanded=${String(this.isAddPlayerOpen)}
+              aria-expanded=${String(this.isCsvImportOpen)}
               @click=${(e: Event) => {
                 e.stopPropagation();
-                this.showAddPlayer = !this.isAddPlayerOpen;
+                this.showCsvImport = !this.isCsvImportOpen;
               }}
             >
-              <h3>Add Player</h3>
-              <span class="muted small">${this.isAddPlayerOpen ? '▾' : '▸'}</span>
+              <h3>Import Players from CSV</h3>
+              <span class="muted small">${this.isCsvImportOpen ? '▾' : '▸'}</span>
             </button>
-          </div>
-          ${this.isAddPlayerOpen
-            ? html`
-                <form class="add-player-form" @submit=${this.handleAddPlayer}>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Player name"
-                    .value=${this.newPlayerName}
-                    @input=${(e: Event) => (this.newPlayerName = (e.target as HTMLInputElement).value)}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Player ID (auto)"
-                    title="Player ID (defaults from name; matching an existing ID updates that player)"
-                    .value=${this.newPlayerIdTouched ? this.newPlayerId : this.suggestedNewPlayerId}
-                    @input=${(e: Event) => {
-                      const val = (e.target as HTMLInputElement).value;
-                      this.newPlayerId = val;
-                      this.newPlayerIdTouched = val.trim().length > 0;
-                    }}
-                  />
-                  <input
-                    type="number"
-                    min="100"
-                    max="3500"
-                    placeholder="1500"
-                    title="Starting Elo (default 1500)"
-                    .value=${this.newPlayerRating}
-                    @input=${(e: Event) => (this.newPlayerRating = (e.target as HTMLInputElement).value)}
-                  />
-                  <button type="submit" class="btn btn-primary">
-                    ${this.newPlayerIdTouched && currentIds.has(this.newPlayerId.trim())
-                      ? 'Update'
-                      : 'Add'}
-                  </button>
-                </form>
-                ${this.newPlayerIdTouched && currentIds.has(this.newPlayerId.trim())
-                  ? html`
-                      <div class="pill-row" style="margin-top: 0.45rem;">
-                        <span class="pill pill-yellow">
-                          ID "${this.newPlayerId.trim()}" exists — will override current player
-                        </span>
-                      </div>
-                    `
-                  : nothing}
-
-                <hr class="divider" />
-                <div class="section-header" style="margin-bottom: 0.45rem;">
-                  <strong class="small">Import Players from CSV</strong>
-                  <label class="btn btn-secondary btn-sm file-btn">
+            ${this.isCsvImportOpen
+              ? html`
+                  <label
+                    class="btn btn-secondary btn-sm file-btn"
+                    @click=${(e: Event) => e.stopPropagation()}
+                  >
                     Upload CSV
                     <input
                       type="file"
@@ -2142,7 +2530,11 @@ export class RobinApp extends LitElement {
                       @change=${this.handleCsvImportFile}
                     />
                   </label>
-                </div>
+                `
+              : nothing}
+          </div>
+          ${this.isCsvImportOpen
+            ? html`
                 <textarea
                   class="csv-textarea"
                   rows="3"
@@ -2211,262 +2603,8 @@ export class RobinApp extends LitElement {
                       : ''}
                   </button>
                 </div>
-
-                ${availableSaved.length > 0
-                  ? html`
-                      <hr class="divider" />
-                      <div class="section-header" style="margin-bottom: 0.45rem;">
-                        <strong class="small">Add from Saved Pool (${availableSaved.length})</strong>
-                        <button
-                          type="button"
-                          class="btn btn-secondary btn-sm"
-                          @click=${this.addAllSavedPlayersToCurrentEvent}
-                        >
-                          Add All
-                        </button>
-                      </div>
-                      <div class="pill-row">
-                        ${availableSaved.map((p) => {
-                          const previewRating = this.applyEloCollapse(p.rating, this.eloCollapsePct);
-                          return html`
-                            <button
-                              type="button"
-                              class="btn btn-secondary btn-sm"
-                              title="Add ${p.name} to this event"
-                              @click=${() => this.addKnownPlayerToCurrentEvent(p)}
-                            >
-                              + ${p.name}
-                              <span class="mono muted">
-                                ${previewRating !== p.rating
-                                  ? `(${p.rating} → ${previewRating})`
-                                  : `(${p.rating})`}
-                              </span>
-                            </button>
-                          `;
-                        })}
-                      </div>
-                    `
-                  : nothing}
               `
             : nothing}
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="table-wrap">
-          <div class="section-header">
-            <h3>Standings & Player Pool</h3>
-            <div class="row-actions">
-              ${sorted.length > 0
-                ? html`
-                    <label class="checkbox-row small mobile-only">
-                      <input
-                        type="checkbox"
-                        aria-label="Toggle all players active"
-                        .checked=${allActive}
-                        .indeterminate=${someActive}
-                        ?disabled=${toggleable.length === 0}
-                        @change=${() => this.toggleAllPlayersActive(!allActive)}
-                      />
-                      <span>All Active</span>
-                    </label>
-                  `
-                : nothing}
-              <button
-                class="btn btn-secondary btn-sm"
-                title="Export current players as CSV"
-                ?disabled=${sorted.length === 0}
-                @click=${this.handleExportPlayersCsv}
-              >
-                Export CSV
-              </button>
-            </div>
-          </div>
-          ${sorted.length === 0
-            ? html`<p class="empty">No players yet. Add players above or load sample players.</p>`
-            : html`
-                <table class="responsive-table players-table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>
-                        <input
-                          type="checkbox"
-                          aria-label="Toggle all players active"
-                          title=${allActive ? 'Deselect all players' : 'Select all players'}
-                          .checked=${allActive}
-                          .indeterminate=${someActive}
-                          ?disabled=${toggleable.length === 0}
-                          @change=${() => this.toggleAllPlayersActive(!allActive)}
-                        />
-                      </th>
-                      <th>Player</th>
-                      <th>Rating</th>
-                      <th>W - L</th>
-                      <th>Pts (+/-)</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${sorted.map((p, idx) => {
-                      const net = p.rating - p.startingRating;
-                      const ptDiff = p.pointsFor - p.pointsAgainst;
-                      const playingTable = busyTableByPlayerId.get(p.id);
-                      const isPlaying = playingTable !== undefined;
-                      const refClock =
-                        p.lastPlayedClockMs !== undefined
-                          ? (p.lastPlayedClockMs ?? p.joinedClockMs ?? 0)
-                          : (p.joinedClockMs ?? 0);
-                      const lastPlayedRef =
-                        p.lastPlayedClockMs !== undefined ? p.lastPlayedClockMs : p.lastPlayedAt;
-                      const cooldownRemSec =
-                        !isPlaying &&
-                        p.active &&
-                        !p.cooldownSkipped &&
-                        lastPlayedRef !== null &&
-                        this.appState.constraints.cooldownSeconds > 0
-                          ? Math.max(
-                              0,
-                              this.appState.constraints.cooldownSeconds -
-                                Math.max(0, (this.appState.scaledClockMs - lastPlayedRef) / 1000)
-                            )
-                          : 0;
-                      const waitSec =
-                        !isPlaying && p.active
-                          ? Math.max(0, (this.appState.scaledClockMs - refClock) / 1000)
-                          : 0;
-                      return html`
-                        <tr class=${p.active ? '' : 'row-muted'}>
-                          <td class="mono" data-label="Rank">${idx + 1}</td>
-                          <td data-label="Active">
-                            <input
-                              type="checkbox"
-                              aria-label="Toggle ${p.name} active"
-                              title=${isPlaying
-                                ? 'Cannot toggle while playing'
-                                : p.active
-                                  ? 'Uncheck to mark absent'
-                                  : 'Check to mark active'}
-                              .checked=${p.active}
-                              ?disabled=${isPlaying}
-                              @change=${() => this.togglePlayerActive(p.id)}
-                            />
-                          </td>
-                          <td data-label="Player">
-                            <strong>${p.name}</strong>
-                            <div class="muted small mono">${p.id}</div>
-                          </td>
-                          <td class="mono rating-col" data-label="Rating">
-                            <strong style="color: ${getEloColor(p.rating)}">
-                              ${p.rating}
-                            </strong>
-                            ${this.previewingCollapse &&
-                            this.eloCollapsePct > 0 &&
-                            this.applyEloCollapse(p.rating, this.eloCollapsePct) !== p.rating
-                              ? html`
-                                  <span class="muted">→</span>
-                                  <strong
-                                    class="elo-collapse-flash"
-                                    style="color: ${getEloColor(
-                                      this.applyEloCollapse(p.rating, this.eloCollapsePct)
-                                    )}"
-                                  >
-                                    ${this.applyEloCollapse(p.rating, this.eloCollapsePct)}
-                                  </strong>
-                                `
-                              : html`
-                                  <span
-                                    class=${net > 0 ? 'delta-pos' : net < 0 ? 'delta-neg' : 'muted'}
-                                  >
-                                    (${net >= 0 ? `+${net}` : net})
-                                  </span>
-                                `}
-                          </td>
-                          <td class="mono" data-label="W - L">${p.wins} - ${p.losses}</td>
-                          <td class="mono" data-label="Pts">
-                            ${p.pointsFor}-${p.pointsAgainst}
-                            <span class="muted">(${ptDiff >= 0 ? `+${ptDiff}` : ptDiff})</span>
-                          </td>
-                          <td data-label="Status">
-                            ${isPlaying
-                              ? html`<span class="badge badge-live mono">Table ${playingTable}</span>`
-                              : p.active
-                                ? cooldownRemSec > 0
-                                  ? html`<span class="badge pill-warn mono">Cooldown ${formatWait(cooldownRemSec)}</span>`
-                                  : html`<span class="badge mono">Waiting ${formatWait(waitSec)}</span>`
-                                : html`<span class="badge badge-muted">Absent</span>`}
-                          </td>
-                          <td class="row-actions" data-label="Action">
-                            <button
-                              class="btn ${this.confirmingActionKey === `remove-player:${p.id}`
-                                ? 'btn-danger'
-                                : 'btn-ghost'} btn-sm"
-                              ?disabled=${isPlaying}
-                              @click=${() => this.handleRemovePlayerClick(p.id)}
-                            >
-                              ${this.confirmingActionKey === `remove-player:${p.id}`
-                                ? 'Confirm?'
-                                : 'Remove'}
-                            </button>
-                          </td>
-                        </tr>
-                      `;
-                    })}
-                  </tbody>
-                </table>
-              `}
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="card">
-          <div class="form-field" style="margin-bottom: 0;">
-            <label>
-              Fold Elo toward 1500 by
-              <span class="mono">${this.eloCollapsePct}%</span>
-            </label>
-            <div class="inline-control fold-elo-control">
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                class="fold-elo-range"
-                .value=${String(this.eloCollapsePct)}
-                @input=${(e: Event) =>
-                  (this.eloCollapsePct = Number((e.target as HTMLInputElement).value))}
-              />
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="5"
-                class="fold-elo-input"
-                .value=${String(this.eloCollapsePct)}
-                @input=${(e: Event) =>
-                  (this.eloCollapsePct = Math.max(
-                    0,
-                    Math.min(100, Number((e.target as HTMLInputElement).value) || 0)
-                  ))}
-              />
-              <button
-                type="button"
-                class="btn btn-secondary fold-elo-btn"
-                ?disabled=${this.appState.players.length === 0 || this.eloCollapsePct === 0}
-                @mouseenter=${() => (this.previewingCollapse = true)}
-                @mouseleave=${() => (this.previewingCollapse = false)}
-                @focus=${() => (this.previewingCollapse = true)}
-                @blur=${() => (this.previewingCollapse = false)}
-                @click=${() => {
-                  this.previewingCollapse = false;
-                  this.collapseCurrentPoolElo();
-                }}
-              >
-                Fold
-              </button>
-            </div>
-          </div>
         </div>
       </section>
     `;
@@ -4035,6 +4173,94 @@ export class RobinApp extends LitElement {
       white-space: nowrap;
     }
 
+    input[type='text'].inline-edit-input {
+      width: 100%;
+      min-width: 120px;
+      height: 34px;
+      min-height: 34px;
+      padding: 0 0.5rem;
+      font-size: 0.9rem;
+    }
+
+    input[type='number'].inline-edit-rating {
+      width: 84px;
+      height: 34px;
+      min-height: 34px;
+      padding: 0 0.45rem;
+      font-size: 0.9rem;
+      font-family: var(--font-mono);
+    }
+
+    input[type='text'].inline-edit-id {
+      flex: 1;
+      width: 100%;
+      min-width: 100px;
+      height: 34px;
+      min-height: 34px;
+      padding: 0 0.45rem;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-top: 0;
+    }
+
+    .add-player-row {
+      background: #fafdff !important;
+      border-style: dashed !important;
+    }
+
+    .responsive-table td.add-player-cell {
+      grid-column: 1 / -1;
+      display: block;
+      text-align: left;
+      padding: 0.5rem 0.6rem;
+    }
+
+    .responsive-table td.add-player-cell::before {
+      display: none;
+    }
+
+    .add-player-bar {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0.45rem;
+      align-items: center;
+      width: 100%;
+    }
+
+    .add-player-plus {
+      display: none;
+    }
+
+    .add-player-bar .btn-sm {
+      height: 34px;
+      min-height: 34px;
+      padding: 0 0.85rem;
+      white-space: nowrap;
+    }
+
+    .drag-handle {
+      display: inline-block;
+      margin-right: 0.3rem;
+      color: var(--border-strong);
+      cursor: grab;
+      user-select: none;
+      letter-spacing: -1px;
+    }
+
+    .players-table tbody tr[draggable='true']:hover .drag-handle {
+      color: var(--text-muted);
+    }
+
+    .players-table tbody tr.is-dragging {
+      opacity: 0.45;
+    }
+
+    .players-table tbody tr.drag-over {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+      background: var(--header-bg) !important;
+    }
+
     @keyframes collapseFlashOnce {
       0% {
         opacity: 0.25;
@@ -4180,6 +4406,16 @@ export class RobinApp extends LitElement {
 
       .add-player-form {
         grid-template-columns: 2fr 1.5fr 1fr auto;
+      }
+
+      .add-player-bar {
+        grid-template-columns: auto 2fr 1.4fr 88px auto;
+      }
+
+      .add-player-plus {
+        display: inline-block;
+        padding: 0 0.25rem;
+        font-weight: 700;
       }
 
       .banner-form {
@@ -4351,6 +4587,10 @@ export class RobinApp extends LitElement {
         min-width: 136px;
       }
 
+      .responsive-table td.add-player-cell {
+        display: table-cell;
+      }
+
       .testing-dock {
         right: 1rem;
         bottom: 1rem;
@@ -4363,4 +4603,10 @@ declare global {
   interface HTMLElementTagNameMap {
     'robin-app': RobinApp;
   }
+}
+
+if (!import.meta.env.DEV && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
 }

@@ -1,0 +1,19 @@
+{
+  "name": "Speedy Robin — Table Tennis Round Robin",
+  "short_name": "Speedy Robin",
+  "description": "Fast single-set table tennis round robin manager with score-aware Elo and smart matchmaking.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#eaf4fd",
+  "icons": [
+    {
+      "src": "./robin-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
