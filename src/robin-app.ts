@@ -1,5 +1,14 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
+import {
+  AVATAR_COLORS,
+  AVATAR_ICONS,
+  getAvatarColorById,
+  getAvatarIconById,
+  getPlayerAvatar,
+  pickDistinctAvatar,
+} from './engine/avatars.ts';
 import { getEloColor } from './engine/elo.ts';
 import { computeEventLeaderboard } from './engine/leaderboard.ts';
 import { buildViableMatchQueue } from './engine/matchmaker.ts';
@@ -58,6 +67,10 @@ export class RobinApp extends LitElement {
   @state() private newPlayerRating = String(DEFAULT_RATING);
   @state() private draggingPlayerId: string | null = null;
   @state() private dragOverPlayerId: string | null = null;
+  /** Player ID whose avatar picker is currently open, or '__new__' for the inline Add Player row */
+  @state() private avatarPickerTarget: string | null = null;
+  @state() private newPlayerAvatarIcon: string | null = null;
+  @state() private newPlayerAvatarColor: string | null = null;
 
   // New event modal/inline form & event leaderboard
   @state() private showNewEventForm = false;
@@ -185,12 +198,20 @@ export class RobinApp extends LitElement {
     const explicitId = (
       this.newPlayerIdTouched ? this.newPlayerId : this.suggestedNewPlayerId
     ).trim();
+    const explicitAvatar =
+      this.newPlayerAvatarIcon || this.newPlayerAvatarColor
+        ? {
+            avatarIcon: this.newPlayerAvatarIcon ?? undefined,
+            avatarColor: this.newPlayerAvatarColor ?? undefined,
+          }
+        : undefined;
     const next = store.addPlayer(
       this.appState,
       this.newPlayerName,
       parsedRating,
       Date.now(),
-      explicitId || undefined
+      explicitId || undefined,
+      explicitAvatar
     );
     if (next === this.appState) return;
     this.commitState(next);
@@ -198,6 +219,23 @@ export class RobinApp extends LitElement {
     this.newPlayerId = '';
     this.newPlayerIdTouched = false;
     this.newPlayerRating = String(DEFAULT_RATING);
+    this.newPlayerAvatarIcon = null;
+    this.newPlayerAvatarColor = null;
+    if (this.avatarPickerTarget === '__new__') {
+      this.avatarPickerTarget = null;
+    }
+  }
+
+  private selectAvatarForTarget(iconId: string, colorId: string): void {
+    if (!this.avatarPickerTarget) return;
+    if (this.avatarPickerTarget === '__new__') {
+      this.newPlayerAvatarIcon = iconId;
+      this.newPlayerAvatarColor = colorId;
+      return;
+    }
+    this.commitState(
+      store.updatePlayerAvatar(this.appState, this.avatarPickerTarget, iconId, colorId)
+    );
   }
 
   private loadSamplePlayers(): void {
@@ -830,6 +868,88 @@ export class RobinApp extends LitElement {
     `;
   }
 
+  private renderAvatarBadge(
+    iconId: string,
+    colorId: string,
+    size = 22
+  ) {
+    const icon = getAvatarIconById(iconId);
+    const color = getAvatarColorById(colorId);
+    const svgSize = Math.round(size * 0.68);
+    return html`
+      <span
+        class="player-avatar"
+        style="width: ${size}px; height: ${size}px; background: ${color.bg}; color: ${color.fg}; border-color: ${color.border};"
+        title=${icon.label}
+        aria-hidden="true"
+      >
+        <svg width=${svgSize} height=${svgSize} viewBox="0 0 24 24" fill="none">
+          ${unsafeSVG(icon.paths)}
+        </svg>
+      </span>
+    `;
+  }
+
+  private renderPlayerAvatar(player?: Player, size = 22) {
+    const { icon, color } = getPlayerAvatar(player);
+    return this.renderAvatarBadge(icon.id, color.id, size);
+  }
+
+  private renderAvatarPickerPopover(currentIconId: string, currentColorId: string) {
+    return html`
+      <div class="avatar-picker card" @click=${(e: Event) => e.stopPropagation()}>
+        <button
+          type="button"
+          class="btn-x panel-close-x"
+          title="Close icon picker"
+          aria-label="Close icon picker"
+          @click=${() => (this.avatarPickerTarget = null)}
+        >
+          ×
+        </button>
+        <div class="avatar-picker-title small">
+          <strong>Choose Icon &amp; Color</strong>
+        </div>
+        <div class="avatar-color-row">
+          ${AVATAR_COLORS.map(
+            (c) => html`
+              <button
+                type="button"
+                class="avatar-color-swatch ${c.id === currentColorId ? 'selected' : ''}"
+                style="background: ${c.bg}; border-color: ${c.id === currentColorId ? c.fg : c.border};"
+                title=${c.label}
+                aria-label="Color ${c.label}"
+                @click=${() => this.selectAvatarForTarget(currentIconId, c.id)}
+              ></button>
+            `
+          )}
+        </div>
+        <div class="avatar-icon-grid">
+          ${AVATAR_ICONS.map((icon) => {
+            const c = getAvatarColorById(currentColorId);
+            const active = icon.id === currentIconId;
+            return html`
+              <button
+                type="button"
+                class="avatar-icon-opt ${active ? 'selected' : ''}"
+                style=${active
+                  ? `background: ${c.bg}; color: ${c.fg}; border-color: ${c.fg};`
+                  : ''}
+                title=${icon.label}
+                aria-label="Icon ${icon.label}"
+                @click=${() => this.selectAvatarForTarget(icon.id, currentColorId)}
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                  ${unsafeSVG(icon.paths)}
+                </svg>
+              </button>
+            `;
+          })}
+        </div>
+      </div>
+    `;
+  }
+
   private renderUndoIcon(size = 15) {
     return html`
       <svg
@@ -1156,6 +1276,7 @@ export class RobinApp extends LitElement {
                         <span class="leaderboard-rank mono ${entry.rank === 1 ? 'rank-gold' : ''}">
                           ${entry.rank === 1 ? this.renderGoldCupIcon(14) : `#${entry.rank}`}
                         </span>
+                        ${this.renderPlayerAvatar(p, 22)}
                         <strong>${p.name}</strong>
                         <span
                           class="mono elo-val small"
@@ -1411,6 +1532,7 @@ export class RobinApp extends LitElement {
                       <div class="waiting-row">
                         <div class="waiting-player">
                           <span class="mono muted small">#${idx + 1}</span>
+                          ${this.renderPlayerAvatar(player, 22)}
                           <strong>${player.name}</strong>
                           <span
                             class="mono elo-val small"
@@ -1473,6 +1595,7 @@ export class RobinApp extends LitElement {
                     return html`
                       <div class="waiting-row">
                         <div class="waiting-player">
+                          ${this.renderPlayerAvatar(player, 22)}
                           <strong>${player.name}</strong>
                           <span
                             class="mono elo-val small"
@@ -1513,6 +1636,7 @@ export class RobinApp extends LitElement {
                     (player) => html`
                       <div class="waiting-row is-absent">
                         <div class="waiting-player">
+                          ${this.renderPlayerAvatar(player, 22)}
                           <strong>${player.name}</strong>
                           <span
                             class="mono elo-val small"
@@ -1783,6 +1907,7 @@ export class RobinApp extends LitElement {
         <div class="score-entry">
           <div class="player-score-row">
             <div class="player-info">
+              ${this.renderPlayerAvatar(pA, 24)}
               <strong>${pA?.name ?? 'Unknown'}</strong>
               <span
                 class="mono elo-val"
@@ -1805,6 +1930,7 @@ export class RobinApp extends LitElement {
 
           <div class="player-score-row">
             <div class="player-info">
+              ${this.renderPlayerAvatar(pB, 24)}
               <strong>${pB?.name ?? 'Unknown'}</strong>
               <span
                 class="mono elo-val"
@@ -1953,6 +2079,7 @@ export class RobinApp extends LitElement {
           <div class="open-match-players">
             <div class="player-score-row open-player-row">
               <div class="player-info">
+                ${this.renderPlayerAvatar(pA, 24)}
                 <strong>${pA?.name}</strong>
                 <span
                   class="mono elo-val"
@@ -1975,6 +2102,7 @@ export class RobinApp extends LitElement {
             </div>
             <div class="player-score-row open-player-row">
               <div class="player-info">
+                ${this.renderPlayerAvatar(pB, 24)}
                 <strong>${pB?.name}</strong>
                 <span
                   class="mono elo-val"
@@ -2062,11 +2190,13 @@ export class RobinApp extends LitElement {
       <div class="queue-row">
         <div>
           <div class="matchup-names">
+            ${this.renderPlayerAvatar(pA, 20)}
             <strong>${pA?.name}</strong>
             <span class="mono elo-val" style="color: ${getEloColor(pA?.rating ?? DEFAULT_RATING)}">
               (${pA?.rating})
             </span>
             <span class="vs">vs</span>
+            ${this.renderPlayerAvatar(pB, 20)}
             <strong>${pB?.name}</strong>
             <span class="mono elo-val" style="color: ${getEloColor(pB?.rating ?? DEFAULT_RATING)}">
               (${pB?.rating})
@@ -2248,25 +2378,50 @@ export class RobinApp extends LitElement {
                       />
                     </td>
                     <td data-label="Player">
-                      ${isEditing
-                        ? html`
-                            <input
-                              type="text"
-                              class="inline-edit-input"
-                              aria-label="Edit player name"
-                              .value=${this.editPlayerName}
-                              @input=${(e: Event) =>
-                                (this.editPlayerName = (e.target as HTMLInputElement).value)}
-                              @keydown=${(e: KeyboardEvent) => {
-                                if (e.key === 'Enter') this.saveEditPlayer(p.id);
-                                if (e.key === 'Escape') this.cancelEditPlayer();
+                      ${(() => {
+                        const resolved = getPlayerAvatar(p);
+                        const pickerOpen = this.avatarPickerTarget === p.id;
+                        return html`
+                          <div class="player-cell-wrap">
+                            <button
+                              type="button"
+                              class="avatar-btn"
+                              title="Change icon & color for ${p.name}"
+                              aria-label="Change icon for ${p.name}"
+                              @click=${(e: Event) => {
+                                e.stopPropagation();
+                                this.avatarPickerTarget = pickerOpen ? null : p.id;
                               }}
-                            />
-                          `
-                        : html`
-                            <strong>${p.name}</strong>
-                            <div class="muted small mono">${p.id}</div>
-                          `}
+                            >
+                              ${this.renderAvatarBadge(resolved.icon.id, resolved.color.id, 28)}
+                            </button>
+                            <div class="player-cell-text">
+                              ${isEditing
+                                ? html`
+                                    <input
+                                      type="text"
+                                      class="inline-edit-input"
+                                      aria-label="Edit player name"
+                                      .value=${this.editPlayerName}
+                                      @input=${(e: Event) =>
+                                        (this.editPlayerName = (e.target as HTMLInputElement).value)}
+                                      @keydown=${(e: KeyboardEvent) => {
+                                        if (e.key === 'Enter') this.saveEditPlayer(p.id);
+                                        if (e.key === 'Escape') this.cancelEditPlayer();
+                                      }}
+                                    />
+                                  `
+                                : html`
+                                    <strong>${p.name}</strong>
+                                    <div class="muted small mono">${p.id}</div>
+                                  `}
+                            </div>
+                          </div>
+                          ${pickerOpen
+                            ? this.renderAvatarPickerPopover(resolved.icon.id, resolved.color.id)
+                            : nothing}
+                        `;
+                      })()}
                     </td>
                     <td class="mono rating-col" data-label="Rating">
                       ${isEditing
@@ -2377,62 +2532,82 @@ export class RobinApp extends LitElement {
               })}
               <tr class="add-player-row">
                 <td colspan="8" class="add-player-cell">
-                  <div class="add-player-bar">
-                    <span class="mono muted add-player-plus" aria-hidden="true">+</span>
-                    <input
-                      type="text"
-                      class="inline-edit-input"
-                      placeholder="Add player name..."
-                      aria-label="New player name"
-                      .value=${this.newPlayerName}
-                      @input=${(e: Event) =>
-                        (this.newPlayerName = (e.target as HTMLInputElement).value)}
-                      @keydown=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') this.handleAddPlayer(e);
-                      }}
-                    />
-                    <input
-                      type="text"
-                      class="inline-edit-id mono"
-                      placeholder="ID (auto)"
-                      title="Player ID (defaults from name; matching an existing ID updates that player)"
-                      aria-label="New player ID"
-                      .value=${this.newPlayerIdTouched
-                        ? this.newPlayerId
-                        : this.suggestedNewPlayerId}
-                      @input=${(e: Event) => {
-                        const val = (e.target as HTMLInputElement).value;
-                        this.newPlayerId = val;
-                        this.newPlayerIdTouched = val.trim().length > 0;
-                      }}
-                      @keydown=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') this.handleAddPlayer(e);
-                      }}
-                    />
-                    <input
-                      type="number"
-                      min="100"
-                      max="3500"
-                      class="inline-edit-rating"
-                      placeholder="1500"
-                      title="Starting Elo (default 1500)"
-                      aria-label="New player Elo"
-                      .value=${this.newPlayerRating}
-                      @input=${(e: Event) =>
-                        (this.newPlayerRating = (e.target as HTMLInputElement).value)}
-                      @keydown=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') this.handleAddPlayer(e);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      class="btn btn-primary btn-sm"
-                      ?disabled=${!this.newPlayerName.trim()}
-                      @click=${this.handleAddPlayer}
-                    >
-                      ${newIdMatchesExisting ? 'Update' : '+ Add'}
-                    </button>
-                  </div>
+                  ${(() => {
+                    const autoNext = pickDistinctAvatar(this.appState.players);
+                    const nextIcon = this.newPlayerAvatarIcon ?? autoNext.avatarIcon;
+                    const nextColor = this.newPlayerAvatarColor ?? autoNext.avatarColor;
+                    const pickerOpen = this.avatarPickerTarget === '__new__';
+                    return html`
+                      <div class="add-player-bar">
+                        <button
+                          type="button"
+                          class="avatar-btn"
+                          title="Choose icon & color for new player"
+                          aria-label="Choose icon for new player"
+                          @click=${(e: Event) => {
+                            e.stopPropagation();
+                            this.avatarPickerTarget = pickerOpen ? null : '__new__';
+                          }}
+                        >
+                          ${this.renderAvatarBadge(nextIcon, nextColor, 30)}
+                        </button>
+                        <input
+                          type="text"
+                          class="inline-edit-input"
+                          placeholder="Add player name..."
+                          aria-label="New player name"
+                          .value=${this.newPlayerName}
+                          @input=${(e: Event) =>
+                            (this.newPlayerName = (e.target as HTMLInputElement).value)}
+                          @keydown=${(e: KeyboardEvent) => {
+                            if (e.key === 'Enter') this.handleAddPlayer(e);
+                          }}
+                        />
+                        <input
+                          type="text"
+                          class="inline-edit-id mono"
+                          placeholder="ID (auto)"
+                          title="Player ID (defaults from name; matching an existing ID updates that player)"
+                          aria-label="New player ID"
+                          .value=${this.newPlayerIdTouched
+                            ? this.newPlayerId
+                            : this.suggestedNewPlayerId}
+                          @input=${(e: Event) => {
+                            const val = (e.target as HTMLInputElement).value;
+                            this.newPlayerId = val;
+                            this.newPlayerIdTouched = val.trim().length > 0;
+                          }}
+                          @keydown=${(e: KeyboardEvent) => {
+                            if (e.key === 'Enter') this.handleAddPlayer(e);
+                          }}
+                        />
+                        <input
+                          type="number"
+                          min="100"
+                          max="3500"
+                          class="inline-edit-rating"
+                          placeholder="1500"
+                          title="Starting Elo (default 1500)"
+                          aria-label="New player Elo"
+                          .value=${this.newPlayerRating}
+                          @input=${(e: Event) =>
+                            (this.newPlayerRating = (e.target as HTMLInputElement).value)}
+                          @keydown=${(e: KeyboardEvent) => {
+                            if (e.key === 'Enter') this.handleAddPlayer(e);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          ?disabled=${!this.newPlayerName.trim()}
+                          @click=${this.handleAddPlayer}
+                        >
+                          ${newIdMatchesExisting ? 'Update' : '+ Add'}
+                        </button>
+                      </div>
+                      ${pickerOpen ? this.renderAvatarPickerPopover(nextIcon, nextColor) : nothing}
+                    `;
+                  })()}
                   ${newIdMatchesExisting
                     ? html`
                         <span class="pill pill-yellow" style="margin-top: 0.35rem; display: inline-block;">
@@ -2682,9 +2857,13 @@ export class RobinApp extends LitElement {
                           </td>
                           <td class="mono" data-label="Table">T${m.tableNumber}</td>
                           <td data-label="Matchup">
-                            <span class=${aWon ? 'winner' : ''}>${pA?.name ?? m.playerAId}</span>
-                            <span class="vs">vs</span>
-                            <span class=${!aWon ? 'winner' : ''}>${pB?.name ?? m.playerBId}</span>
+                            <span class="history-matchup">
+                              ${this.renderPlayerAvatar(pA, 20)}
+                              <span class=${aWon ? 'winner' : ''}>${pA?.name ?? m.playerAId}</span>
+                              <span class="vs">vs</span>
+                              ${this.renderPlayerAvatar(pB, 20)}
+                              <span class=${!aWon ? 'winner' : ''}>${pB?.name ?? m.playerBId}</span>
+                            </span>
                           </td>
                           <td class="mono" data-label="Score">
                             <strong>${m.scoreA} - ${m.scoreB}</strong>
@@ -3535,10 +3714,117 @@ export class RobinApp extends LitElement {
     .player-info {
       display: flex;
       flex-direction: row;
-      align-items: baseline;
-      gap: 0.35rem;
+      align-items: center;
+      gap: 0.38rem;
       min-width: 0;
       overflow: hidden;
+    }
+
+    .player-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 999px;
+      border: 1.5px solid transparent;
+      flex-shrink: 0;
+      box-sizing: border-box;
+    }
+
+    .avatar-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      border-radius: 999px;
+      flex-shrink: 0;
+      transition: transform 0.12s ease;
+    }
+
+    .avatar-btn:hover {
+      transform: scale(1.1);
+    }
+
+    .player-cell-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+    }
+
+    .player-cell-text {
+      min-width: 0;
+    }
+
+    .history-matchup {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.28rem;
+    }
+
+    .avatar-picker {
+      position: relative;
+      margin-top: 0.5rem;
+      padding: 0.65rem 0.7rem;
+      border-color: var(--border-strong);
+      background: #ffffff;
+      box-shadow: 0 4px 14px rgba(43, 52, 64, 0.12);
+      max-width: 310px;
+    }
+
+    .avatar-picker-title {
+      margin-bottom: 0.45rem;
+      padding-right: 1.6rem;
+      color: var(--navy);
+    }
+
+    .avatar-color-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .avatar-color-swatch {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 0.1s ease;
+    }
+
+    .avatar-color-swatch:hover,
+    .avatar-color-swatch.selected {
+      transform: scale(1.16);
+    }
+
+    .avatar-icon-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 0.3rem;
+    }
+
+    .avatar-icon-opt {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 32px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .avatar-icon-opt:hover {
+      background: var(--bg-hover);
+      color: var(--navy);
     }
 
     .player-info strong {

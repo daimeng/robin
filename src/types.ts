@@ -23,6 +23,10 @@ export interface Player {
   joinedClockMs?: number;
   /** When true, bypasses the post-match cooldown until the player's next completed set */
   cooldownSkipped?: boolean;
+  /** Optional avatar icon ID (e.g. 'hat', 'car', 'rocket') */
+  avatarIcon?: string;
+  /** Optional avatar badge color ID (e.g. 'sky', 'coral', 'mint') */
+  avatarColor?: string;
 }
 
 export type MatchStatus = 'in_progress' | 'completed';

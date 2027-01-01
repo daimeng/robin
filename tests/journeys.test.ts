@@ -59,6 +59,15 @@ describe('Critical User Journeys', () => {
       ['sam-rivera-1', 'alex-chen-1', 'alex-chen-2', 'mary-jane-obrien-1']
     );
 
+    // Each added player receives a distinct default avatar icon and color, and can customize it
+    const icons = new Set(state.players.map((p) => p.avatarIcon));
+    const colors = new Set(state.players.map((p) => p.avatarColor));
+    assert.equal(icons.size, 4);
+    assert.equal(colors.size, 4);
+    const customized = store.updatePlayerAvatar(state, 'alex-chen-1', 'rocket', 'gold');
+    assert.equal(customized.players.find((p) => p.id === 'alex-chen-1')!.avatarIcon, 'rocket');
+    assert.equal(customized.players.find((p) => p.id === 'alex-chen-1')!.avatarColor, 'gold');
+
     // CSV import with deleteMissing=true removes players not present in the CSV
     const pruned = store.addPlayersFromCsv(
       state,

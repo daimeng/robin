@@ -1,3 +1,4 @@
+import { pickDistinctAvatar } from './avatars.ts';
 import { calculateSetElo, validateSetScore } from './elo.ts';
 import {
   generatePlayerSlugId,
@@ -86,7 +87,8 @@ export function addPlayer(
   name: string,
   startingRating: number = DEFAULT_RATING,
   now: number = Date.now(),
-  explicitId?: string
+  explicitId?: string,
+  explicitAvatar?: { avatarIcon?: string; avatarColor?: string }
 ): AppState {
   const trimmed = name.trim();
   if (!trimmed) return state;
@@ -106,6 +108,8 @@ export function addPlayer(
               name: trimmed,
               rating,
               startingRating: p.gamesPlayed === 0 ? rating : p.startingRating,
+              ...(explicitAvatar?.avatarIcon ? { avatarIcon: explicitAvatar.avatarIcon } : {}),
+              ...(explicitAvatar?.avatarColor ? { avatarColor: explicitAvatar.avatarColor } : {}),
             }
           : p
       );
@@ -118,6 +122,7 @@ export function addPlayer(
   }
 
   const existingIds = getAllKnownPlayers(state).map((p) => p.id);
+  const autoAvatar = pickDistinctAvatar(state.players);
   const player: Player = {
     id: customId || generatePlayerSlugId(trimmed, existingIds),
     name: trimmed,
@@ -133,6 +138,8 @@ export function addPlayer(
     joinedAt: now,
     lastPlayedClockMs: null,
     joinedClockMs: state.scaledClockMs,
+    avatarIcon: explicitAvatar?.avatarIcon || autoAvatar.avatarIcon,
+    avatarColor: explicitAvatar?.avatarColor || autoAvatar.avatarColor,
   };
 
   const nextPlayers = [...state.players, player];
@@ -172,6 +179,7 @@ export function addPlayersFromCsv(
         continue;
       }
       usedIds.add(customId);
+      const autoAvatar = pickDistinctAvatar(nextPlayers);
       nextPlayers.push({
         id: customId,
         name: entry.name,
@@ -187,11 +195,13 @@ export function addPlayersFromCsv(
         joinedAt: now,
         lastPlayedClockMs: null,
         joinedClockMs: state.scaledClockMs,
+        ...autoAvatar,
       });
     } else {
       const id = generatePlayerSlugId(entry.name, usedIds);
       usedIds.add(id);
       keptIds.add(id);
+      const autoAvatar = pickDistinctAvatar(nextPlayers);
       nextPlayers.push({
         id,
         name: entry.name,
@@ -207,6 +217,7 @@ export function addPlayersFromCsv(
         joinedAt: now,
         lastPlayedClockMs: null,
         joinedClockMs: state.scaledClockMs,
+        ...autoAvatar,
       });
     }
   }
@@ -388,6 +399,22 @@ export function updatePlayer(
           startingRating: p.gamesPlayed === 0 ? parsedRating : p.startingRating,
         }
       : p
+  );
+  return {
+    ...state,
+    players: nextPlayers,
+    knownPlayers: mergeKnownPlayers(state.knownPlayers, nextPlayers),
+  };
+}
+
+export function updatePlayerAvatar(
+  state: AppState,
+  playerId: string,
+  avatarIcon: string,
+  avatarColor: string
+): AppState {
+  const nextPlayers = state.players.map((p) =>
+    p.id === playerId ? { ...p, avatarIcon, avatarColor } : p
   );
   return {
     ...state,
