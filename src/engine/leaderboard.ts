@@ -390,17 +390,21 @@ export function computeEventAwards(
     }
   }
 
+  // If more than 2 players tie for a multi-winner achievement, omit it
+  const capTies = <T extends { players: Player[] }>(award: T | null): T | null =>
+    award && award.players.length > 2 ? null : award;
+
   return {
     podium,
-    mostEloGained,
-    mostWins,
+    mostEloGained: capTies(mostEloGained),
+    mostWins: capTies(mostWins),
     marathonSet,
-    archNemesis,
+    archNemesis: capTies(archNemesis),
     giantSlayer,
-    clutchFinisher,
-    hotStreak,
-    ironPaddle,
+    clutchFinisher: capTies(clutchFinisher),
+    hotStreak: capTies(hotStreak),
+    ironPaddle: capTies(ironPaddle),
     biggestBlowout,
-    pointMachine,
+    pointMachine: capTies(pointMachine),
   };
 }
