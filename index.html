@@ -12,6 +12,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Speedy Robin — Table Tennis Round Robin</title>
     <link rel="stylesheet" href="./src/index.css" />
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-RQFV6YKPHX"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() {
+        dataLayer.push(arguments);
+      }
+      if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        gtag('js', new Date());
+        gtag('config', 'G-RQFV6YKPHX');
+      }
+    </script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script type="module" src="/src/robin-app.ts"></script>
   </head>

@@ -137,6 +137,10 @@ export class RobinApp extends LitElement {
     if (this.robinSpeechTimer !== undefined) {
       window.clearTimeout(this.robinSpeechTimer);
     }
+    for (const timer of this.settingTrackTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.settingTrackTimers.clear();
     this.cleanupPointerDrag();
   }
 
@@ -200,6 +204,41 @@ export class RobinApp extends LitElement {
       trimmed,
       this.allKnownPlayers.map((p) => p.id)
     );
+  }
+
+  private settingTrackTimers = new Map<string, number>();
+
+  private trackEvent(
+    eventName: string,
+    params?: Record<string, string | number | boolean>
+  ): void {
+    if (typeof window === 'undefined') return;
+    if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') return;
+    const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
+    if (typeof gtag === 'function') {
+      gtag('event', eventName, params ?? {});
+    }
+  }
+
+  private trackMatchmakingSetting(
+    setting: string,
+    value: string | number | boolean,
+    debounceMs = 0
+  ): void {
+    const prev = this.settingTrackTimers.get(setting);
+    if (prev !== undefined) {
+      window.clearTimeout(prev);
+      this.settingTrackTimers.delete(setting);
+    }
+    const send = () => {
+      this.settingTrackTimers.delete(setting);
+      this.trackEvent('matchmaking_setting_changed', { setting, value });
+    };
+    if (debounceMs > 0 && typeof window !== 'undefined') {
+      this.settingTrackTimers.set(setting, window.setTimeout(send, debounceMs));
+    } else {
+      send();
+    }
   }
 
   private handleAddPlayer(e: Event): void {
@@ -366,20 +405,44 @@ export class RobinApp extends LitElement {
     this.commitState(next);
   }
 
-  private togglePlayerActive(playerId: string): void {
-    this.commitState(store.togglePlayerActive(this.appState, playerId));
+  private togglePlayerActive(
+    playerId: string,
+    source: 'waiting_list' | 'at_tables_list' | 'players_tab' = 'players_tab'
+  ): void {
+    const wasActive = this.getPlayer(playerId)?.active ?? false;
+    const next = store.togglePlayerActive(this.appState, playerId);
+    if (next === this.appState) return;
+    this.commitState(next);
+    if (wasActive) {
+      this.trackEvent('player_marked_absent', { source, count: 1 });
+    }
   }
 
   private toggleAllPlayersActive(active: boolean): void {
-    this.commitState(store.toggleAllPlayersActive(this.appState, active));
+    const prevActiveCount = this.appState.players.filter((p) => p.active).length;
+    const next = store.toggleAllPlayersActive(this.appState, active);
+    if (next === this.appState) return;
+    this.commitState(next);
+    if (!active && prevActiveCount > 0) {
+      this.trackEvent('player_marked_absent', { source: 'toggle_all', count: prevActiveCount });
+    }
   }
 
-  private markPlayerAbsent(playerId: string): void {
-    this.commitState(store.markPlayerAbsent(this.appState, playerId));
+  private markPlayerAbsent(
+    playerId: string,
+    source: 'table_card' | 'at_tables_list' = 'table_card'
+  ): void {
+    const next = store.markPlayerAbsent(this.appState, playerId);
+    if (next === this.appState) return;
+    this.commitState(next);
+    this.trackEvent('player_marked_absent', { source, count: 1 });
   }
 
   private markBothAbsent(playerAId: string, playerBId: string): void {
-    this.commitState(store.markBothAbsent(this.appState, playerAId, playerBId));
+    const next = store.markBothAbsent(this.appState, playerAId, playerBId);
+    if (next === this.appState) return;
+    this.commitState(next);
+    this.trackEvent('player_marked_absent', { source: 'table_both_absent', count: 2 });
   }
 
   private removePlayer(playerId: string): void {
@@ -485,7 +548,13 @@ export class RobinApp extends LitElement {
       this.csvDeleteMissing
     );
     if (next === this.appState) return;
+    const importedCount = this.csvImportEntries.length;
+    const deleteMissing = this.csvDeleteMissing;
     this.commitState(next);
+    this.trackEvent('csv_players_imported', {
+      count: importedCount,
+      delete_missing: deleteMissing,
+    });
     this.csvImportText = '';
     this.csvImportEntries = [];
     this.csvDeleteMissing = false;
@@ -501,6 +570,7 @@ export class RobinApp extends LitElement {
     a.download = `speedy-robin-players-${dateTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    this.trackEvent('csv_exported', { type: 'players' });
   }
 
   private collapseCurrentPoolElo(): void {
@@ -514,6 +584,10 @@ export class RobinApp extends LitElement {
     this.showLeaderboard = false;
     this.showNewEventForm = false;
     this.showEndEventSplash = true;
+    this.trackEvent('end_event_viewed', {
+      player_count: this.appState.players.filter((p) => p.gamesPlayed > 0).length,
+      match_count: this.currentEventMatches.filter((m) => m.status === 'completed').length,
+    });
     if (typeof window !== 'undefined') {
       window.scrollTo(0, 0);
     }
@@ -560,6 +634,7 @@ export class RobinApp extends LitElement {
     this.scoreErrors = {};
     this.lastSkippedPair = null;
     this.commitState(store.startNewEvent(this.appState, this.newEventName));
+    this.trackEvent('new_event_started', { player_count: this.appState.players.length });
     this.showNewEventForm = false;
     this.newEventName = '';
     this.showCsvImport = null;
@@ -609,7 +684,8 @@ export class RobinApp extends LitElement {
   }
 
   private handleMarkAbsentClick(playerId: string, confirmKey: string): void {
-    this.runWithConfirm(confirmKey, () => this.markPlayerAbsent(playerId));
+    const source = confirmKey.startsWith('ingame-absent:') ? 'at_tables_list' : 'table_card';
+    this.runWithConfirm(confirmKey, () => this.markPlayerAbsent(playerId, source));
   }
 
   private handleMarkBothAbsentClick(
@@ -665,6 +741,7 @@ export class RobinApp extends LitElement {
     a.download = `speedy-robin-matches-${dateTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    this.trackEvent('csv_exported', { type: 'matches' });
   }
 
   // --- Match Lifecycle ---
@@ -694,6 +771,7 @@ export class RobinApp extends LitElement {
     if (next === this.appState) return;
     this.clearMatchDraft(matchId);
     this.commitState(next);
+    this.trackEvent('match_cancelled');
   }
 
   private setDraftScore(matchId: string, side: 'a' | 'b', value: string): void {
@@ -748,6 +826,13 @@ export class RobinApp extends LitElement {
 
     this.clearMatchDraft(matchId);
     this.commitState(result.state);
+    const scoreWinner = Math.max(scoreA, scoreB);
+    const scoreLoser = Math.min(scoreA, scoreB);
+    this.trackEvent('match_completed', {
+      score_winner: scoreWinner,
+      score_loser: scoreLoser,
+      is_deuce: scoreWinner > 11,
+    });
   }
 
   private handleUndoClick(matchId: string, confirmKey: string): void {
@@ -755,6 +840,7 @@ export class RobinApp extends LitElement {
       const next = store.undoMatch(this.appState, matchId);
       if (next === this.appState) return;
       this.commitState(next);
+      this.trackEvent('match_undone');
     });
   }
 
@@ -762,10 +848,16 @@ export class RobinApp extends LitElement {
 
   private updateWeight(key: 'waitWeight' | 'eloWeight' | 'varietyWeight', value: number): void {
     this.commitState(store.updateWeights(this.appState, { [key]: value }));
+    this.trackMatchmakingSetting(key, Math.round(value * 100), 800);
   }
 
   private updateConstraints(patch: Partial<MatchmakingConstraints>): void {
     this.commitState(store.updateConstraints(this.appState, patch));
+    for (const [key, val] of Object.entries(patch)) {
+      if (val === undefined) continue;
+      const isSliderOrNumber = key === 'cooldownSeconds' || key === 'maxWaitSeconds';
+      this.trackMatchmakingSetting(key, val, isSliderOrNumber ? 800 : 0);
+    }
   }
 
   // --- Google OAuth & Sheets Sync ---
@@ -1543,6 +1635,7 @@ export class RobinApp extends LitElement {
     canvas.height = H * scale;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    this.trackEvent('snapshot_saved', { match_count: completedCount });
     ctx.scale(scale, scale);
 
     // Soft celebratory pastel background
@@ -2193,7 +2286,7 @@ export class RobinApp extends LitElement {
                             class="btn-x"
                             title="Mark ${player.name} absent"
                             aria-label="Mark ${player.name} absent"
-                            @click=${() => this.togglePlayerActive(player.id)}
+                            @click=${() => this.togglePlayerActive(player.id, 'waiting_list')}
                           >
                             ${this.renderAbsentPersonIcon()}
                           </button>
@@ -2285,7 +2378,7 @@ export class RobinApp extends LitElement {
                             class="btn-x btn-x-present"
                             title="Mark ${player.name} present"
                             aria-label="Mark ${player.name} present"
-                            @click=${() => this.togglePlayerActive(player.id)}
+                            @click=${() => this.togglePlayerActive(player.id, 'at_tables_list')}
                           >
                             ${this.renderPresentPersonIcon()}
                           </button>
