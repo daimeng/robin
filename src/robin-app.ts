@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
 import {
   AVATAR_COLORS,
@@ -79,6 +80,8 @@ export class RobinApp extends LitElement {
   @state() private newEventInputFocused = false;
   @state() private showLeaderboard = false;
   @state() private showEndEventSplash = false;
+  @state() private showRobinSpeech = false;
+  private robinSpeechTimer?: number;
 
   // Players tab carry-over collapse, inline edit & CSV import
   @state() private eloCollapsePct = 50;
@@ -130,6 +133,9 @@ export class RobinApp extends LitElement {
     }
     if (this.confirmActionTimer !== undefined) {
       window.clearTimeout(this.confirmActionTimer);
+    }
+    if (this.robinSpeechTimer !== undefined) {
+      window.clearTimeout(this.robinSpeechTimer);
     }
     this.cleanupPointerDrag();
   }
@@ -499,6 +505,37 @@ export class RobinApp extends LitElement {
 
   private collapseCurrentPoolElo(): void {
     this.commitState(store.collapseCurrentPoolElo(this.appState, this.eloCollapsePct));
+  }
+
+  private savedScrollY = 0;
+
+  private openEndEventSplash(): void {
+    this.savedScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    this.showLeaderboard = false;
+    this.showNewEventForm = false;
+    this.showEndEventSplash = true;
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  private closeEndEventSplash(): void {
+    const restoreY = this.savedScrollY;
+    this.showEndEventSplash = false;
+    if (typeof window !== 'undefined') {
+      requestAnimationFrame(() => window.scrollTo(0, restoreY));
+    }
+  }
+
+  private triggerRobinSpeech(): void {
+    this.showRobinSpeech = true;
+    if (this.robinSpeechTimer !== undefined) {
+      window.clearTimeout(this.robinSpeechTimer);
+    }
+    this.robinSpeechTimer = window.setTimeout(() => {
+      this.showRobinSpeech = false;
+      this.robinSpeechTimer = undefined;
+    }, 2400);
   }
 
   private openNewEventForm(): void {
@@ -1120,11 +1157,20 @@ export class RobinApp extends LitElement {
     const leader = leaderboard[0];
 
     return html`
-      <div class="shell">
+      <div
+        class="shell ${this.showEndEventSplash ? 'splash-bg-locked' : ''}"
+        style=${this.showEndEventSplash ? `top: -${this.savedScrollY}px;` : ''}
+      >
         <header class="topbar">
           <div class="topbar-inner">
             <div class="brand">
-              <img class="logo" src="./robin-logo.svg" alt="Speedy Robin logo" />
+              <span
+                class="logo-wrap ${this.showRobinSpeech ? 'speaking' : ''}"
+                @pointerdown=${this.triggerRobinSpeech}
+              >
+                <img class="logo" src="./robin-logo.svg" alt="Speedy Robin logo" />
+                <span class="robin-speech" role="status">Gotta go fast!</span>
+              </span>
               <div>
                 <h1>Speedy Robin</h1>
                 <span class="subtitle">${this.appState.currentEvent.name}</span>
@@ -1735,8 +1781,9 @@ export class RobinApp extends LitElement {
         role="dialog"
         aria-modal="true"
         aria-label="Event Results"
-        @click=${() => (this.showEndEventSplash = false)}
+        @click=${this.closeEndEventSplash}
       >
+        <div class="splash-scrim" aria-hidden="true"></div>
         <div class="splash-confetti" aria-hidden="true">
           ${confettiPieces.map(
             (c) => html`
@@ -1753,7 +1800,7 @@ export class RobinApp extends LitElement {
           class="btn-x splash-close-btn"
           title="Close"
           aria-label="Close event results"
-          @click=${() => (this.showEndEventSplash = false)}
+          @click=${this.closeEndEventSplash}
         >
           ×
         </button>
@@ -1834,7 +1881,7 @@ export class RobinApp extends LitElement {
               type="button"
               class="btn btn-primary"
               @click=${() => {
-                this.showEndEventSplash = false;
+                this.closeEndEventSplash();
                 this.showNewEventForm = true;
                 this.showLeaderboard = false;
               }}
@@ -1860,7 +1907,7 @@ export class RobinApp extends LitElement {
             <button
               type="button"
               class="btn btn-secondary"
-              @click=${() => (this.showEndEventSplash = false)}
+              @click=${this.closeEndEventSplash}
             >
               Close
             </button>
@@ -2025,11 +2072,7 @@ export class RobinApp extends LitElement {
                     type="button"
                     class="btn btn-purple btn-sm"
                     title="End this event and view top 3 podium & awards"
-                    @click=${() => {
-                      this.showLeaderboard = false;
-                      this.showNewEventForm = false;
-                      this.showEndEventSplash = true;
-                    }}
+                    @click=${this.openEndEventSplash}
                   >
                     End Event
                   </button>
@@ -2109,7 +2152,9 @@ export class RobinApp extends LitElement {
             ? html`<p class="empty">No players waiting.</p>`
             : html`
                 <div class="waiting-list">
-                  ${activeWaitingPlayers.map(
+                  ${repeat(
+                    activeWaitingPlayers,
+                    ({ player }) => player.id,
                     ({ player, waitSec, cooldownRemSec, isOverdue }, idx) => html`
                       <div class="waiting-row">
                         <div class="waiting-player">
@@ -2172,49 +2217,55 @@ export class RobinApp extends LitElement {
                   </span>
                 </div>
                 <div class="waiting-list">
-                  ${inGamePlayers.map(({ player, tableNumber, isLive }) => {
-                    const absentKey = `ingame-absent:${tableNumber}:${player.id}`;
-                    return html`
-                      <div class="waiting-row">
-                        <div class="waiting-player">
-                          ${this.renderPlayerAvatar(player, 22)}
-                          <strong>${player.name}</strong>
-                          <span
-                            class="mono elo-val small"
-                            style="color: ${getEloColor(player.rating)}"
-                          >
-                            (${player.rating})
-                          </span>
+                  ${repeat(
+                    inGamePlayers,
+                    ({ player }) => player.id,
+                    ({ player, tableNumber, isLive }) => {
+                      const absentKey = `ingame-absent:${tableNumber}:${player.id}`;
+                      return html`
+                        <div class="waiting-row">
+                          <div class="waiting-player">
+                            ${this.renderPlayerAvatar(player, 22)}
+                            <strong>${player.name}</strong>
+                            <span
+                              class="mono elo-val small"
+                              style="color: ${getEloColor(player.rating)}"
+                            >
+                              (${player.rating})
+                            </span>
+                          </div>
+                          <div class="waiting-actions">
+                            ${isLive
+                              ? html`
+                                  <span class="badge badge-live badge-live-with-dot mono">
+                                    <span class="live-dot" aria-hidden="true"></span>
+                                    Table ${tableNumber}
+                                  </span>
+                                `
+                              : html`
+                                  <span class="badge mono">Table ${tableNumber}</span>
+                                  <button
+                                    type="button"
+                                    class="btn-x ${this.confirmingActionKey === absentKey
+                                      ? 'btn-x-danger'
+                                      : ''}"
+                                    title=${this.confirmingActionKey === absentKey
+                                      ? `Click again to mark ${player.name} absent`
+                                      : `Mark ${player.name} absent`}
+                                    aria-label="Mark ${player.name} absent"
+                                    @click=${() => this.handleMarkAbsentClick(player.id, absentKey)}
+                                  >
+                                    ${this.renderAbsentPersonIcon()}
+                                  </button>
+                                `}
+                          </div>
                         </div>
-                        <div class="waiting-actions">
-                          ${isLive
-                            ? html`
-                                <span class="badge badge-live badge-live-with-dot mono">
-                                  <span class="live-dot" aria-hidden="true"></span>
-                                  Table ${tableNumber}
-                                </span>
-                              `
-                            : html`
-                                <span class="badge mono">Table ${tableNumber}</span>
-                                <button
-                                  type="button"
-                                  class="btn-x ${this.confirmingActionKey === absentKey
-                                    ? 'btn-x-danger'
-                                    : ''}"
-                                  title=${this.confirmingActionKey === absentKey
-                                    ? `Click again to mark ${player.name} absent`
-                                    : `Mark ${player.name} absent`}
-                                  aria-label="Mark ${player.name} absent"
-                                  @click=${() => this.handleMarkAbsentClick(player.id, absentKey)}
-                                >
-                                  ${this.renderAbsentPersonIcon()}
-                                </button>
-                              `}
-                        </div>
-                      </div>
-                    `;
-                  })}
-                  ${absentPlayers.map(
+                      `;
+                    }
+                  )}
+                  ${repeat(
+                    absentPlayers,
+                    (player) => player.id,
                     (player) => html`
                       <div class="waiting-row is-absent">
                         <div class="waiting-player">
@@ -3632,6 +3683,14 @@ export class RobinApp extends LitElement {
       padding: 0 0 calc(5.2rem + env(safe-area-inset-bottom));
     }
 
+    .shell.splash-bg-locked {
+      position: fixed;
+      left: 0;
+      right: 0;
+      z-index: 1;
+      pointer-events: none;
+    }
+
     .content {
       padding: 0 0.5rem;
     }
@@ -3675,11 +3734,65 @@ export class RobinApp extends LitElement {
       flex-shrink: 0;
     }
 
+    .logo-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
     .logo {
       width: 44px;
       height: 44px;
       object-fit: contain;
       flex-shrink: 0;
+      transition: transform 0.16s ease;
+    }
+
+    .logo-wrap:hover .logo,
+    .logo-wrap.speaking .logo {
+      transform: translateX(2px) rotate(-4deg) scale(1.06);
+    }
+
+    .robin-speech {
+      position: absolute;
+      top: calc(100% + 7px);
+      left: 2px;
+      z-index: 45;
+      padding: 0.28rem 0.65rem;
+      border-radius: 999px;
+      background: #ffffff;
+      color: var(--header-text);
+      border: 1.5px solid var(--accent);
+      font-size: 0.78rem;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(43, 52, 64, 0.14);
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(-4px) scale(0.92);
+      transform-origin: 18px top;
+      transition: opacity 0.16s ease, transform 0.18s ease;
+    }
+
+    .robin-speech::before {
+      content: '';
+      position: absolute;
+      top: -6px;
+      left: 16px;
+      width: 9px;
+      height: 9px;
+      background: #ffffff;
+      border-top: 1.5px solid var(--accent);
+      border-left: 1.5px solid var(--accent);
+      transform: rotate(45deg);
+    }
+
+    .logo-wrap:hover .robin-speech,
+    .logo-wrap.speaking .robin-speech {
+      opacity: 1;
+      transform: translateY(0) scale(1);
     }
 
     h1 {
@@ -3990,8 +4103,8 @@ export class RobinApp extends LitElement {
       display: grid;
       grid-auto-flow: column;
       grid-auto-columns: 1fr;
-      gap: 0.25rem;
-      padding: 0.4rem 0.5rem calc(0.45rem + env(safe-area-inset-bottom));
+      gap: 0.2rem;
+      padding: 0.25rem 0.3rem calc(0.28rem + env(safe-area-inset-bottom));
       background: #ffffff;
       border-top: 1px solid var(--border);
       box-shadow: 0 -2px 10px rgba(43, 52, 64, 0.06);
@@ -4005,12 +4118,12 @@ export class RobinApp extends LitElement {
       align-items: center;
       justify-content: center;
       gap: 0.3rem;
-      min-height: 46px;
+      min-height: 44px;
       background: transparent;
       color: var(--text-muted);
       border: 1px solid transparent;
       border-radius: 6px;
-      padding: 0.4rem 0.45rem;
+      padding: 0.32rem 0.35rem;
       font-size: 0.94rem;
       font-weight: 600;
       cursor: pointer;
@@ -4238,22 +4351,24 @@ export class RobinApp extends LitElement {
       cursor: pointer;
     }
 
-    .btn-x:hover {
-      color: #ffffff;
-      background: var(--danger);
-      border-color: var(--danger);
-    }
-
     .btn-x-present {
       color: var(--mint);
       background: var(--mint-bg);
       border-color: var(--mint-border);
     }
 
-    .btn-x-present:hover {
-      color: #ffffff;
-      background: var(--mint);
-      border-color: var(--mint);
+    @media (hover: hover) and (pointer: fine) {
+      .btn-x:hover {
+        color: var(--danger);
+        background: var(--pink-bg);
+        border-color: var(--pink-border);
+      }
+
+      .btn-x-present:hover {
+        color: #ffffff;
+        background: var(--mint);
+        border-color: var(--mint);
+      }
     }
 
     .btn-x-danger,
@@ -4341,19 +4456,25 @@ export class RobinApp extends LitElement {
     }
 
     .splash-backdrop {
-      position: fixed;
-      inset: 0;
+      position: relative;
       z-index: 95;
+      min-height: 100svh;
+      width: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: flex-start;
-      padding: 2.5rem 1rem calc(2.5rem + env(safe-area-inset-bottom));
+      padding: 2.5rem 1rem calc(3rem + env(safe-area-inset-bottom));
+    }
+
+    .splash-scrim {
+      position: fixed;
+      inset: 0;
+      z-index: 94;
+      pointer-events: none;
       background: rgba(255, 255, 255, 0.56);
       backdrop-filter: blur(2.5px);
       -webkit-backdrop-filter: blur(2.5px);
-      overflow-y: auto;
-      -webkit-overflow-scrolling: touch;
     }
 
     .splash-close-btn {
