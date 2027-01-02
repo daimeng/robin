@@ -1381,6 +1381,15 @@ export class RobinApp extends LitElement {
           ${this.activeTab === 'history' ? this.renderHistoryTab() : nothing}
           ${this.activeTab === 'admin' ? this.renderAdminTab() : nothing}
         </main>
+
+        <footer class="app-footer">
+          <p>
+            <strong>Speedy Robin</strong> — Free table tennis &amp; ping pong round robin generator
+            and club night scheduler. Manage multi-table 11-point sets with live score-aware Elo
+            ratings, fair wait-time &amp; opponent-variety matchmaking, CSV player and match
+            exports, and end-of-night podium awards. Works offline, no sign-up required.
+          </p>
+        </footer>
       </div>
 
       ${this.renderAvatarPickerOverlay()}
@@ -6116,6 +6125,26 @@ export class RobinApp extends LitElement {
         min-height: 28px;
         padding: 0.2rem 0.55rem;
       }
+    }
+
+    .app-footer {
+      margin: 2rem 0.5rem 0.5rem;
+      padding: 0.9rem 0.5rem 0.25rem;
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      text-align: center;
+    }
+
+    .app-footer p {
+      margin: 0 auto;
+      max-width: 680px;
+    }
+
+    .app-footer strong {
+      color: var(--navy);
+      font-weight: 600;
     }
   `;
 }
